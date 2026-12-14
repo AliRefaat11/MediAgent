@@ -3,6 +3,9 @@
 {% block title %}Patient{% endblock %}
 {% block content %}
 <h1 class="visually-hidden">Patient</h1>
+<button id="sound-unlock" class="sound-unlock patient-unlock" type="button" hidden>
+  {{ icon("bell") }} <span>Tap here to turn on reminder sounds</span>
+</button>
 <section id="patient-card" class="patient-card" data-mode="idle" aria-labelledby="patient-title">
   <span class="patient-icon" aria-hidden="true">{{ icon("pill", "icon icon-xl") }}</span>
   <div aria-live="polite" aria-atomic="true">

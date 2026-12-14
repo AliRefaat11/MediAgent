@@ -35,9 +35,9 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="MediAgent medication demo")
     parser.add_argument(
         "--speed", type=float, default=1.0,
-        help="simulated-time multiplier (default 1 = real time). Schedules follow "
-             "this clock, so with --speed > 1 a 'HH:MM' schedule no longer fires "
-             "at that wall-clock time; use it only for quick failure-path tests.",
+        help="simulated-time multiplier (default 1 = real time). Not allowed with "
+             "--dashboard: schedules follow this clock, so with --speed > 1 an 'HH:MM' "
+             "schedule no longer fires at that wall-clock time.",
     )
     parser.add_argument("--confirm-prob", type=float, default=0.5)
     parser.add_argument("--obstacle-prob", type=float, default=0)
@@ -63,6 +63,14 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.speed <= 0:
         parser.error("--speed must be greater than zero")
+    if args.dashboard and args.speed != 1:
+        # Schedules are real clock times; a faster clock would deliver doses at
+        # the wrong time. Ignore the flag rather than refuse to start.
+        print(
+            f"Note: --speed {args.speed:g} is ignored with --dashboard; "
+            "running on the real clock so doses go out at their scheduled times."
+        )
+        args.speed = 1.0
     for name in ("confirm_prob", "obstacle_prob", "load_fail_prob"):
         if not 0 <= getattr(args, name) <= 1:
             parser.error(f"--{name.replace('_', '-')} must be between 0 and 1")

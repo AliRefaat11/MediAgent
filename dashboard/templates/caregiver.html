@@ -15,11 +15,18 @@
   </div>
   <div class="head-actions">
     <label class="switch">
+      <input type="checkbox" id="sound-toggle" checked>
+      <span>Sound and alarm</span>
+    </label>
+    <label class="switch">
       <input type="checkbox" id="alerts-toggle">
-      <span>Desktop alerts and sound</span>
+      <span>Desktop alerts</span>
     </label>
   </div>
 </div>
+<button id="sound-unlock" class="sound-unlock" type="button" hidden>
+  {{ icon("bell") }} <span>A critical alert is waiting. Click here to turn on the alarm sound.</span>
+</button>
 <p class="form-status js-ack-status" role="status"></p>
 
 <ul class="summary" aria-label="Summary">

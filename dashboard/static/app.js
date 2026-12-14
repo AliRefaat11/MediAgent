@@ -18,6 +18,7 @@ const REASONS = {
   not_confirmed: "Patient did not confirm in time",
   past_grace_window: "Not delivered before the grace window ended",
   slot_empty: "Dispenser slot is empty",
+  interrupted: "System was restarted during delivery",
   dispenser_offline: "Dispenser offline",
   robot_offline: "Robot offline (no heartbeat)",
   emergency_stop: "Emergency stop pressed",
@@ -69,7 +70,9 @@ const prefs = loadPrefs();
 // ------------------------------------------------------------------ helpers
 
 function loadPrefs() {
-  const defaults = { alerts: false, lastRead: 0 };
+  // sound: chimes, beeps and the critical alarm (on by default).
+  // alerts: desktop (OS) notifications, which need the browser's permission.
+  const defaults = { sound: true, alerts: false, lastRead: 0 };
   try {
     return { ...defaults, ...JSON.parse(localStorage.getItem("mediagent.prefs") || "{}") };
   } catch {
@@ -251,6 +254,72 @@ function renderPatient(snapshot) {
     "#patient-next",
     snapshot.next_dose ? `Next medicine: ${snapshot.next_dose.medication} at ${formatTime(snapshot.next_dose.due_ts, false)}` : "",
   );
+  updatePatientAlert(mode, cycle?.dose_id ?? snapshot.active_dose?.id, medication);
+}
+
+// ---------------------------------------------------------- patient alert
+// When the robot arrives the patient hears a chime (repeated until they
+// confirm), the device vibrates, a system notification appears and the tab
+// title changes, so the alert is noticed even when the tab is in the background.
+
+const PATIENT_ALERT_REPEAT_MS = 15000;
+const ORIGINAL_TITLE = document.title;
+let patientAlertTimer = null;
+let patientAlertDose = null;
+let patientNotification = null;
+
+function updatePatientAlert(mode, doseId, medication) {
+  if (mode === "waiting") {
+    if (patientAlertDose === doseId && patientAlertTimer !== null) return;
+    patientAlertDose = doseId;
+    clearInterval(patientAlertTimer);
+    ringPatient();
+    patientAlertTimer = setInterval(ringPatient, PATIENT_ALERT_REPEAT_MS);
+    document.title = "🔔 Time to take your medicine";
+    if ("Notification" in window && Notification.permission === "granted") {
+      try {
+        patientNotification = new Notification("Time to take your medicine", {
+          body: medication ? `${medication} has arrived. Press "I took my medicine" when done.` : "Your medicine has arrived.",
+          tag: `dose-${doseId}`,
+          requireInteraction: true,
+        });
+        patientNotification.onclick = () => window.focus();
+      } catch (error) {
+        console.error(error);
+      }
+    }
+  } else if (patientAlertTimer !== null) {
+    clearInterval(patientAlertTimer);
+    patientAlertTimer = null;
+    patientAlertDose = null;
+    document.title = ORIGINAL_TITLE;
+    patientNotification?.close();
+    patientNotification = null;
+  }
+  updateUnlockBar();
+}
+
+function ringPatient() {
+  try {
+    navigator.vibrate?.([400, 200, 400, 200, 400]);
+  } catch {
+    /* vibration not supported */
+  }
+  if (audioLocked()) return; // the unlock bar is showing; the next ring will sound
+  const context = audio();
+  const now = context.currentTime + 0.02;
+  // "Ding-dong", played twice so it is hard to miss.
+  for (let i = 0; i < 2; i += 1) {
+    const start = now + i * 1.3;
+    tone(784, start, 0.45, { type: "triangle", volume: 0.3 });
+    tone(523, start + 0.5, 0.7, { type: "triangle", volume: 0.3 });
+  }
+}
+
+function updateUnlockBar() {
+  if (PAGE !== "patient") return;
+  const bar = $("#sound-unlock");
+  if (bar) bar.hidden = !audioLocked();
 }
 
 function renderCycle(snapshot) {
@@ -359,6 +428,7 @@ function renderNotifications() {
 
   setText("#unread-count", `${unread} unread`);
   updateBacklogToast();
+  updateAlarm(); // rings while any critical is unacknowledged, stops on ack (from any device)
   const bell = $("#notif-button");
   if (bell) {
     const count = $("#notif-count");
@@ -419,8 +489,13 @@ async function acknowledge(id) {
 function announce(notification) {
   if (PAGE !== "caregiver") return; // toasts, sound and desktop alerts are for the caregiver
   showToast(notification);
+  if (notification.level === "critical") {
+    alarmSilenced = false; // a new or repeated critical always re-arms the alarm
+    updateAlarm();
+  } else {
+    playSound(notification.level);
+  }
   if (!prefs.alerts || notification.level === "info") return;
-  beep(notification.level === "critical" ? 2 : 1);
   if ("Notification" in window && Notification.permission === "granted") {
     try {
       const desktop = new Notification(`MediAgent ${LEVEL_LABEL[notification.level]}`, { body: notification.message, tag: notification.id });
@@ -451,6 +526,7 @@ function showToast(notification) {
   );
   const actions = el("div", { class: "toast-actions" });
   if (urgent) actions.append(el("button", { class: "btn btn-primary btn-small", type: "button", onclick: () => acknowledge(notification.id) }, "Acknowledge"));
+  if (notification.level === "critical") actions.append(silenceButton());
   if (notification.level !== "critical") actions.append(el("button", { class: "btn btn-ghost btn-small", type: "button", onclick: () => removeToast(notification.id) }, "Dismiss"));
   toast.append(actions);
   container.append(toast);
@@ -475,10 +551,18 @@ function showBacklogToast() {
       "div",
       { class: "toast-actions" },
       el("button", { class: "btn btn-primary btn-small", type: "button", onclick: reviewAlerts }, "Review alerts"),
+      silenceButton(),
     ),
   );
   container.append(toast);
   updateBacklogToast();
+  updateAlarm();
+}
+
+function silenceButton() {
+  const button = el("button", { class: "btn btn-ghost btn-small js-silence", type: "button", onclick: silenceAlarm }, "Silence alarm");
+  button.hidden = alarmSilenced || !prefs.sound;
+  return button;
 }
 
 function updateBacklogToast() {
@@ -539,24 +623,113 @@ function initNotificationPopup() {
   });
 }
 
+// ------------------------------------------------------------------ sound
+// Info: soft chime. Warning: three firm beeps. Critical: a looping two-tone
+// alarm that keeps sounding until every critical alert is acknowledged (or the
+// caregiver presses "Silence", which lasts until the alert repeats).
+
 let audioContext = null;
-function beep(times) {
+let alarmTimer = null;
+let alarmSilenced = false;
+
+function audio() {
+  if (!("AudioContext" in window || "webkitAudioContext" in window)) return null;
+  audioContext ??= new (window.AudioContext || window.webkitAudioContext)();
+  return audioContext;
+}
+
+// Browsers keep audio locked until the person interacts with the page.
+function audioLocked() {
+  const context = audio();
+  return !context || context.state !== "running";
+}
+
+function unlockAudio() {
+  const context = audio();
+  if (context && context.state !== "running") context.resume().then(audioUnlocked, () => {});
+}
+
+function audioUnlocked() {
+  updateAlarm();
+  updateUnlockBar();
+  if (patientAlertTimer !== null) ringPatient(); // the dose is already waiting: ring now
+}
+
+function tone(frequency, start, duration, { type = "sine", volume = 0.15 } = {}) {
+  const context = audio();
+  if (!context) return;
+  const oscillator = context.createOscillator();
+  const gain = context.createGain();
+  oscillator.type = type;
+  oscillator.frequency.value = frequency;
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.exponentialRampToValueAtTime(volume, start + 0.02);
+  gain.gain.setValueAtTime(volume, start + duration - 0.04);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+  oscillator.connect(gain).connect(context.destination);
+  oscillator.start(start);
+  oscillator.stop(start + duration + 0.02);
+}
+
+function playSound(level) {
+  if (!prefs.sound) return;
   try {
-    audioContext ??= new window.AudioContext();
-    for (let i = 0; i < times; i += 1) {
-      const start = audioContext.currentTime + i * 0.3;
-      const oscillator = audioContext.createOscillator();
-      const gain = audioContext.createGain();
-      oscillator.frequency.value = 880;
-      gain.gain.setValueAtTime(0.2, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.2);
-      oscillator.connect(gain).connect(audioContext.destination);
-      oscillator.start(start);
-      oscillator.stop(start + 0.2);
+    const context = audio();
+    if (!context) return;
+    const now = context.currentTime + 0.02;
+    if (level === "info") {
+      tone(660, now, 0.16, { volume: 0.12 });
+      tone(880, now + 0.18, 0.24, { volume: 0.12 });
+    } else if (level === "warning") {
+      for (let i = 0; i < 3; i += 1) tone(880, now + i * 0.22, 0.14, { type: "triangle", volume: 0.2 });
+    } else {
+      alarmBurst();
     }
   } catch (error) {
     console.error(error);
   }
+}
+
+// One ~1.6 s burst of a hi-lo siren; repeated every 2 s while the alarm is on.
+function alarmBurst() {
+  const context = audio();
+  if (!context) return;
+  const now = context.currentTime + 0.02;
+  for (let i = 0; i < 4; i += 1) {
+    tone(988, now + i * 0.4, 0.2, { type: "square", volume: 0.12 });
+    tone(740, now + i * 0.4 + 0.2, 0.2, { type: "square", volume: 0.12 });
+  }
+}
+
+function criticalPending() {
+  return [...known.values()].some((n) => n.level === "critical" && !n.acked);
+}
+
+/** Start or stop the alarm loop to match the current alerts. */
+function updateAlarm() {
+  if (PAGE !== "caregiver") return;
+  const ringing = criticalPending() && !alarmSilenced;
+  document.body.classList.toggle("alarm-on", ringing);
+  const blocked = ringing && prefs.sound && audioLocked();
+  const bar = $("#sound-unlock");
+  if (bar) bar.hidden = !blocked;
+  if (ringing && prefs.sound && !blocked) {
+    if (alarmTimer === null) {
+      alarmBurst();
+      alarmTimer = setInterval(alarmBurst, 2000);
+    }
+  } else if (alarmTimer !== null) {
+    clearInterval(alarmTimer);
+    alarmTimer = null;
+  }
+  $$(".js-silence").forEach((button) => {
+    button.hidden = !ringing || !prefs.sound;
+  });
+}
+
+function silenceAlarm() {
+  alarmSilenced = true; // until the alert repeats or a new critical arrives
+  updateAlarm();
 }
 
 async function loadNotifications() {
@@ -948,7 +1121,6 @@ function initControls() {
       prefs.alerts = alertsToggle.checked;
       savePrefs();
       if (!prefs.alerts) return;
-      beep(1); // also unlocks audio after this user gesture
       if ("Notification" in window && Notification.permission === "default") {
         try {
           await Notification.requestPermission();
@@ -957,6 +1129,35 @@ function initControls() {
         }
       }
     });
+  }
+
+  const soundToggle = $("#sound-toggle");
+  if (soundToggle) {
+    soundToggle.checked = prefs.sound;
+    soundToggle.addEventListener("change", () => {
+      prefs.sound = soundToggle.checked;
+      savePrefs();
+      if (prefs.sound) {
+        unlockAudio();
+        playSound("info"); // a short preview so the caregiver hears it works
+      }
+      updateAlarm();
+    });
+  }
+
+  if (PAGE === "caregiver" || PAGE === "patient") {
+    // Any click or key press unlocks audio, so alarms and reminders can sound later.
+    for (const type of ["pointerdown", "keydown"]) {
+      document.addEventListener(type, unlockAudio, { passive: true });
+    }
+    $("#sound-unlock")?.addEventListener("click", () => {
+      unlockAudio();
+      // The patient's tap also allows the system notification on arrival.
+      if (PAGE === "patient" && "Notification" in window && Notification.permission === "default") {
+        Notification.requestPermission().catch(console.error);
+      }
+    });
+    updateUnlockBar();
   }
 }
 

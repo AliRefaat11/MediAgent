@@ -116,7 +116,7 @@ The database file is `data/mediagent.db`. It has four tables:
 
 Important functions:
 - `generate_today`: turns schedules into today's doses.
-- `rebuild_schedule_doses`: after an edit, deletes and re-creates only the *future, still pending* doses of that schedule.
+- `rebuild_schedule_doses`: after an edit, deletes and re-creates every *not-yet-started* dose of that schedule (also one already due and waiting for the robot). It never touches a dose being loaded or delivered, and never creates a second dose on a day when that schedule's dose was already taken.
 - `get_due_doses`: finds the doses whose time has come.
 - `set_status`, `save_notification`, `ack_notification`: small helpers that update those tables.
 
@@ -149,7 +149,7 @@ It reads the command-line options and starts everything:
 - `--dashboard`: also starts the web pages at http://localhost:5000
 - `--mqtt`: use a real MQTT broker (Mosquitto must be running)
 - `--mqtt --sim`: use the broker, and also start the simulated hardware here, each part with its own connection
-- `--speed 5`: run time 5× faster (for quick failure-path tests only: schedules follow this fast clock, so a dose set for 16:00 will not fire at real 16:00; leave it out for normal use)
+- `--speed 5`: run time 5× faster, without the dashboard only (for quick failure-path tests). It is ignored with `--dashboard` (the app prints a note and runs on the real clock), because schedules follow this clock and a dose set for 16:00 would not fire at real 16:00
 - `--add-schedule 08:00:Aspirin:1`: add a schedule at startup
 
 ## 4. The four agents in detail
@@ -167,7 +167,7 @@ A small helper, `DeviceWatch`, remembers a device's last heartbeat and answers o
 
 - **`_generate_if_new_day`**: on the first tick and again after midnight, creates the day's doses from the schedules. At startup it skips times that are already too old.
 - **`_expire_stale`**: any pending dose older than 15 minutes (the grace window) is marked **missed**, so a stale dose is never delivered hours late.
-- **`on_schedule_changed`**: when the caregiver edits a schedule, it rebuilds that schedule's future pending doses. It never touches a dose that is already on its way.
+- **`on_schedule_changed`**: when the caregiver edits a schedule, it rebuilds that schedule's not-yet-started doses right away, even one already waiting in the queue, so the change applies to today. It never touches a dose that is already being loaded or on its way.
 - **`tick`**: if no dose is in progress, it looks for a due dose and asks "what could stop me?" (`_blocker`):
   - robot is busy with another dose → wait; the dose stays in the queue
   - the slot is empty → fail now with `slot_empty`

@@ -191,8 +191,10 @@ class Runtime:
         cycle = self.snapshot["cycle"]
         if due and (cycle is None or cycle["stage"] not in ACTIVE_STAGES):
             first = due[0]
-            if cycle is None or cycle["dose_id"] != first["id"]:
+            if cycle is None or cycle["dose_id"] != first["id"] or cycle["medication"] != first["medication"]:
                 changes["cycle"] = self._new_cycle(first["id"], first["medication"], "due", now)
+        elif not due and cycle is not None and cycle["stage"] == "due":
+            changes["cycle"] = None  # the waiting dose was edited away (paused, moved or deleted)
         self._replace(**changes)
 
     def _broadcast_state(self):

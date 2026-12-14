@@ -120,6 +120,7 @@ LOST_LINE = "lost_line"
 LOW_BATTERY = "low_battery"
 DELIVERY_TIMEOUT = "delivery_timeout"
 EMERGENCY_STOP = "emergency_stop"
+INTERRUPTED = "interrupted"   # the app stopped while this dose was being delivered
 
 # dose_done results / reasons
 TAKEN, MISSED, FAILED = "taken", "missed", "failed"

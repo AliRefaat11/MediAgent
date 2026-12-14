@@ -14,6 +14,7 @@ from backend.protocol import (
     DOSE_LOADED,
     FAILED,
     FAILURE,
+    INTERRUPTED,
     LOAD_FAILED,
     MISSED,
     PAST_GRACE,
@@ -85,10 +86,12 @@ class SchedulingAgent(Agent):
             self.in_flight = None
 
     def on_schedule_changed(self, message):
-        # Rebuild only that schedule's future pending doses; never an active one.
+        # Re-sync that schedule's not-yet-started doses (including one queued
+        # behind another delivery); never the dose being loaded or delivered.
         protect = [self.in_flight, self.current["id"] if self.current else None]
         db.rebuild_schedule_doses(
-            self.ctx.db, message["schedule_id"], self.ctx.clock.now(), protect
+            self.ctx.db, message["schedule_id"], self.ctx.clock.now(), protect,
+            grace=self.ctx.config.missed_grace,
         )
 
     # ---------------------------------------------------------------- tick
@@ -174,10 +177,28 @@ class SchedulingAgent(Agent):
             return
         first_run = self.generated_for is None
         self.generated_for = today
+        if first_run:
+            self._recover_interrupted(now)
         # At startup, skip schedule times already older than the grace window
         # so a late start does not invent stale doses.
         not_before = now - self.ctx.config.missed_grace if first_run else None
         db.generate_today(self.ctx.db, now, not_before=not_before)
+
+    def _recover_interrupted(self, now):
+        """At startup no delivery is in progress, so an 'active' dose is left
+        over from a run that stopped mid-delivery. A dose whose time has not
+        come yet (only possible after a run with a fast --speed clock) goes
+        back to pending so it is delivered on time; any other is reported as
+        failed so the caregiver can check on the patient."""
+        rows = self.ctx.db.execute(
+            "SELECT id, due_ts FROM doses WHERE status = 'active'"
+        ).fetchall()
+        for dose in rows:
+            if dose["due_ts"] > now:
+                db.set_status(self.ctx.db, dose["id"], "pending")
+            else:
+                db.set_status(self.ctx.db, dose["id"], FAILED)  # never picked again
+                self.send(FAILURE, {"reason": INTERRUPTED}, dose["id"])
 
     def _expire_stale(self, now):
         cutoff = now - self.ctx.config.missed_grace

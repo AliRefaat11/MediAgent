@@ -36,7 +36,7 @@ Open http://localhost:5000 and pick a view from the top navigation. Each page ca
 
 On the caregiver page, notifications live behind the bell icon in the navbar. Its badge shows the unread count and turns red when a critical alert is waiting. Clicking the bell opens a popup with the full list, **Acknowledge** buttons and **Mark all read**. Escape, the × button or a click outside closes it, and closing it marks the info notifications as read. Warnings and critical alerts stay counted until they are acknowledged.
 
-Notification toasts, sound and desktop alerts appear only on the caregiver page. Clicking a desktop alert opens the popup. On the other pages, the Caregiver link in the navigation shows a badge with the number of alerts waiting for acknowledgement.
+Notification toasts, sound and desktop alerts appear only on the caregiver page. Every notification has a sound (on by default, **Sound and alarm** toggle): a soft chime for info, three beeps for a warning, and for a critical alert a looping siren that keeps sounding, with the critical toast flashing, until the alert is acknowledged on any device. **Silence alarm** quiets it until the alert repeats or a new critical arrives. Browsers block audio until the page has been clicked once, so if an alarm cannot play a red bar asks the caregiver to click to turn the sound on. **Desktop alerts** (OS notifications) are a separate toggle. Clicking a desktop alert opens the popup. On the other pages, the Caregiver link in the navigation shows a badge with the number of alerts waiting for acknowledgement.
 
 ## Caregiver dashboard
 - **Schedules**: add, edit, delete and enable/disable schedules (medication, slot, HH:MM time, optional days of the week). Changes apply immediately without a restart.
@@ -52,7 +52,7 @@ Notification toasts, sound and desktop alerts appear only on the caregiver page.
 
 ## Behaviour
 - Pending doses older than `Config.missed_grace` (15 minutes) are marked `missed` and raise a critical notification instead of being delivered late. At startup, schedule times already older than the grace window are not generated.
-- Doses are generated on the first tick, again at midnight, and rebuilt after every schedule change. A rebuild only replaces that schedule's *future pending* doses; active, due and finished doses are never touched.
+- Doses are generated on the first tick, again at midnight, and rebuilt after every schedule change. A rebuild replaces every not-yet-started dose of that schedule, including one already due and waiting for the robot, so a new time, medication or slot, a pause or a delete takes effect at once. A dose being loaded or delivered, a finished dose, and anything older than the 15-minute grace window are never touched. A time up to 15 minutes in the past still produces today's dose, but if today's dose of that schedule was already taken or is underway, no second dose is created.
 - The patient's confirmation window (`confirm_timeout`) starts when the robot **arrives**, not when it leaves.
 - A dose that becomes due while the robot is busy is queued until the robot is free. `robot_unavailable` is only reported when the robot is offline or its battery is too low.
 
