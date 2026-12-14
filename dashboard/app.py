@@ -4,9 +4,22 @@ import queue
 import re
 import sqlite3
 import sys
+import time
+import uuid
 from pathlib import Path
 
-from flask import Flask, Response, jsonify, render_template, request, stream_with_context
+from flask import (
+    Flask,
+    Response,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    session,
+    stream_with_context,
+    url_for,
+)
+from werkzeug.utils import secure_filename
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -18,6 +31,41 @@ from backend.validation import ValidationError, validate_schedule  # noqa: E402
 NOTIFICATION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 FINAL_STATUSES = ("taken", "missed", "failed")
 ALL_STATUSES = ("pending", "active", *FINAL_STATUSES)
+ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+SINGLE_PATIENT_ID = 1
+
+
+def _init_patient_tables(db_path: Path) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(str(db_path), timeout=5)) as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS patients (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                age INTEGER NOT NULL,
+                created_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS patient_photos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+                url TEXT NOT NULL,
+                is_primary INTEGER NOT NULL DEFAULT 0,
+                uploaded_at REAL NOT NULL
+            );
+            """
+        )
+        row = conn.execute(
+            "SELECT id FROM patients WHERE id = ?", (SINGLE_PATIENT_ID,)
+        ).fetchone()
+        if row is None:
+            conn.execute(
+                "INSERT INTO patients (id, name, age, created_at) VALUES (?, ?, ?, ?)",
+                (SINGLE_PATIENT_ID, "Sarah Jenkins", 72, time.time()),
+            )
+        conn.commit()
+
 
 def create_app(
     snapshot_getter,
@@ -27,18 +75,25 @@ def create_app(
     reply_timeout=5.0,
     keepalive=15.0,
 ):
-    """Build the dashboard app.
-
-    Flask never writes the DB: writes are sent to the main loop as commands on
-    ``control_queue`` and the handler waits (up to ``reply_timeout``) for the
-    main loop's reply. Reads use a separate read-only SQLite connection.
-    """
+    """Build the dashboard app for a single patient with profile & role isolation."""
     app = Flask(__name__)
+    app.secret_key = "mediagent-device-role-lock"
+    app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024  # 25 MB max photo upload
+
     path = Path(db_path).resolve()
+    upload_dir = Path(__file__).resolve().parent / "static" / "uploads" / "patients"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    _init_patient_tables(path)
 
     def read_only():
         connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
         connection.row_factory = sqlite3.Row
+        return closing(connection)
+
+    def read_write():
+        connection = sqlite3.connect(str(path), timeout=5)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
         return closing(connection)
 
     def error(status, errors):
@@ -60,25 +115,182 @@ def create_app(
             raise ValidationError({"body": "request body must be JSON (Content-Type: application/json)"})
         return data
 
+    def fetch_single_patient(conn):
+        row = conn.execute(
+            "SELECT id, name, age, created_at FROM patients WHERE id = ?",
+            (SINGLE_PATIENT_ID,),
+        ).fetchone()
+        photo_rows = conn.execute(
+            "SELECT id, url, is_primary, uploaded_at "
+            "FROM patient_photos WHERE patient_id = ? ORDER BY is_primary DESC, id ASC",
+            (SINGLE_PATIENT_ID,),
+        ).fetchall()
+        photos = [
+            {
+                "id": pr["id"],
+                "url": pr["url"],
+                "is_primary": bool(pr["is_primary"]),
+                "uploaded_at": pr["uploaded_at"],
+            }
+            for pr in photo_rows
+        ]
+        primary_url = photos[0]["url"] if photos else None
+        return {
+            "id": SINGLE_PATIENT_ID,
+            "code": f"PAT-{SINGLE_PATIENT_ID:03d}",
+            "name": row["name"] if row else "Patient",
+            "age": row["age"] if row else 0,
+            "created_at": row["created_at"] if row else time.time(),
+            "primary_photo": primary_url,
+            "photos": photos,
+        }
+
+    def save_uploaded_photos(conn, files, make_first_primary: bool = False):
+        now = time.time()
+        for idx, file_storage in enumerate(files):
+            if not file_storage or not file_storage.filename:
+                continue
+            ext = Path(secure_filename(file_storage.filename)).suffix.lower()
+            if ext not in ALLOWED_IMAGE_EXTS:
+                continue
+            fname = f"pat_{SINGLE_PATIENT_ID}_{uuid.uuid4().hex[:10]}{ext}"
+            file_storage.save(upload_dir / fname)
+            url = f"/static/uploads/patients/{fname}"
+            is_prim = 1 if (make_first_primary and idx == 0) else 0
+            conn.execute(
+                "INSERT INTO patient_photos (patient_id, url, is_primary, uploaded_at) VALUES (?, ?, ?, ?)",
+                (SINGLE_PATIENT_ID, url, is_prim, now),
+            )
+
+    # ------------------------------------------------- role-isolated pages
+
     @app.get("/")
     def index():
-        return render_template("index.html", page="home")
+        if session.get("role") == "caregiver":
+            return redirect(url_for("caregiver_page"))
+        session["role"] = "patient"
+        return redirect(url_for("patient_page"))
 
     @app.get("/caregiver")
     def caregiver_page():
+        if session.get("role") == "patient":
+            return redirect(url_for("patient_page"))
+        session["role"] = "caregiver"
         return render_template("caregiver.html", page="caregiver")
 
     @app.get("/patient")
     def patient_page():
-        return render_template("patient.html", page="patient")
+        if session.get("role") == "caregiver":
+            return redirect(url_for("caregiver_page"))
+        session["role"] = "patient"
+        with read_only() as conn:
+            patient = fetch_single_patient(conn)
+        return render_template("patient.html", page="patient", patient=patient)
 
     @app.get("/robot")
     def robot_page():
-        return render_template("robot.html", page="robot")
+        if session.get("role") == "caregiver":
+            return redirect(url_for("caregiver_page"))
+        return redirect(url_for("patient_page"))
+
+    # ----------------------------------------------- single patient profile
+
+    @app.get("/patient-profile")
+    def get_patient_profile():
+        with read_only() as conn:
+            return jsonify(fetch_single_patient(conn))
+
+    @app.put("/patient-profile")
+    def update_patient_profile():
+        data = request.get_json(silent=True) or {}
+        name = str(data.get("name") or "").strip()
+        try:
+            age = int(data.get("age"))
+        except (TypeError, ValueError):
+            age = -1
+
+        errors = {}
+        if not name or len(name) > 80:
+            errors["name"] = "Patient name is required (max 80 characters)."
+        if age < 0 or age > 130:
+            errors["age"] = "Enter a valid age between 0 and 130."
+        if errors:
+            return error(400, errors)
+
+        with read_write() as conn:
+            conn.execute(
+                "UPDATE patients SET name = ?, age = ? WHERE id = ?",
+                (name, age, SINGLE_PATIENT_ID),
+            )
+            conn.commit()
+            patient = fetch_single_patient(conn)
+        return jsonify({"ok": True, "patient": patient})
+
+    @app.post("/patient-profile/photos")
+    def upload_patient_photos():
+        files = request.files.getlist("photos")
+        if not files:
+            return error(400, {"photos": "Select at least one image file."})
+        with read_write() as conn:
+            has_primary = conn.execute(
+                "SELECT 1 FROM patient_photos WHERE patient_id = ? AND is_primary = 1",
+                (SINGLE_PATIENT_ID,),
+            ).fetchone()
+            save_uploaded_photos(conn, files, make_first_primary=(has_primary is None))
+            conn.commit()
+            patient = fetch_single_patient(conn)
+        return jsonify({"ok": True, "patient": patient})
+
+    @app.post("/patient-profile/photos/<int:photo_id>/primary")
+    def set_primary_photo(photo_id):
+        with read_write() as conn:
+            conn.execute(
+                "UPDATE patient_photos SET is_primary = 0 WHERE patient_id = ?",
+                (SINGLE_PATIENT_ID,),
+            )
+            conn.execute(
+                "UPDATE patient_photos SET is_primary = 1 WHERE id = ? AND patient_id = ?",
+                (photo_id, SINGLE_PATIENT_ID),
+            )
+            conn.commit()
+            patient = fetch_single_patient(conn)
+        return jsonify({"ok": True, "patient": patient})
+
+    @app.delete("/patient-profile/photos/<int:photo_id>")
+    def delete_patient_photo(photo_id):
+        with read_write() as conn:
+            row = conn.execute(
+                "SELECT url, is_primary FROM patient_photos WHERE id = ? AND patient_id = ?",
+                (photo_id, SINGLE_PATIENT_ID),
+            ).fetchone()
+            if not row:
+                return error(404, {"photo": "Photo not found."})
+            conn.execute("DELETE FROM patient_photos WHERE id = ?", (photo_id,))
+            if row["is_primary"]:
+                next_ph = conn.execute(
+                    "SELECT id FROM patient_photos WHERE patient_id = ? ORDER BY id ASC LIMIT 1",
+                    (SINGLE_PATIENT_ID,),
+                ).fetchone()
+                if next_ph:
+                    conn.execute(
+                        "UPDATE patient_photos SET is_primary = 1 WHERE id = ?",
+                        (next_ph["id"],),
+                    )
+            conn.commit()
+            patient = fetch_single_patient(conn)
+        fpath = upload_dir / Path(row["url"]).name
+        if fpath.exists():
+            fpath.unlink(missing_ok=True)
+        return jsonify({"ok": True, "patient": patient})
+
+    # ---------------------------------------------------------------- state
 
     @app.get("/state")
     def state():
-        return jsonify(snapshot_getter())
+        snap = dict(snapshot_getter())
+        with read_only() as conn:
+            snap["patient_profile"] = fetch_single_patient(conn)
+        return jsonify(snap)
 
     @app.get("/events")
     def events():
@@ -189,13 +401,12 @@ def create_app(
 
     @app.post("/sim/<device>/<action>")
     def sim_control(device, action):
-        """Simulation buttons: press_button, open_lid, estop, release_estop,
-        lost_line, heartbeat_off/on, power_off/on, set_battery, refill."""
         body = request.get_json(silent=True) or {}
         extra = {k: body[k] for k in ("value", "slot", "count") if k in body}
         return send_command({"type": "sim", "device": device, "action": action, **extra})
 
     return app
+
 
 def _sse(event, data):
     return f"event: {event}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"

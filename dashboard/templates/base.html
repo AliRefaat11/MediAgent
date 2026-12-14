@@ -3,68 +3,74 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}{% endblock %} · MediAgent</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% block title %}MediAgent{% endblock %} · MediAgent</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </head>
-<body data-page="{{ page }}">
-  <a class="skip-link" href="#main">Skip to main content</a>
+<body data-page="{% block page_id %}{{ page | default('patient') }}{% endblock %}">
+  <a class="skip-link" href="#main">Skip to content</a>
+
   <header class="appbar">
-    <a class="brand" href="/">
-      {{ icon("pill", "icon brand-icon") }}
-      <span>MediAgent</span>
-      <span class="sim-tag">Simulation</span>
+    <a class="brand" href="{{ '/caregiver' if page == 'caregiver' else '/patient' }}">
+      <span class="brand-mark" aria-hidden="true"><span class="brand-icon">{{ icon("pill") }}</span></span>
+      <span class="brand-text">
+        <strong>MediAgent</strong>
+        <small>{{ 'Caregiver Admin' if page == 'caregiver' else 'Patient Care' }}</small>
+      </span>
     </a>
-    <nav class="nav" aria-label="Views">
-      <ul>
-        <li>
-          <a href="/caregiver" {% if page == "caregiver" %}aria-current="page"{% endif %}>
-            {{ icon("heart") }} <span>Caregiver</span>
-            {% if page != "caregiver" %}<span class="nav-badge" data-ack-badge hidden></span>{% endif %}
-          </a>
-        </li>
-        <li>
-          <a href="/patient" {% if page == "patient" %}aria-current="page"{% endif %}>
-            {{ icon("user") }} <span>Patient</span>
-          </a>
-        </li>
-        <li>
-          <a href="/robot" {% if page == "robot" %}aria-current="page"{% endif %}>
-            {{ icon("robot") }} <span>Robot</span>
-          </a>
-        </li>
-      </ul>
-    </nav>
-    {% if page == "caregiver" %}
-    <div class="notif">
-      <button id="notif-button" class="bell-button" type="button"
-              aria-haspopup="dialog" aria-expanded="false" aria-controls="notif-panel" aria-label="Notifications">
-        {{ icon("bell") }}
-        <span id="notif-count" class="bell-badge" aria-hidden="true" hidden></span>
-      </button>
-      <div id="notif-panel" class="notif-panel" role="dialog" aria-labelledby="notifications-heading" tabindex="-1" hidden>
-        <div class="notif-head">
-          <h2 id="notifications-heading">Notifications <span id="unread-count" class="notif-unread">0 unread</span></h2>
-          <button id="notif-close" class="close-button" type="button" aria-label="Close notifications">×</button>
-        </div>
-        <div class="notif-tools">
-          <p id="needs-ack" class="needs-ack" hidden></p>
-          <button id="mark-read" class="btn btn-ghost btn-small" type="button">Mark all read</button>
-        </div>
-        <ul id="notification-list" class="notification-list" aria-labelledby="notifications-heading"></ul>
+
+    {% if page == 'caregiver' %}
+    <nav class="nav" aria-label="Caregiver views">
+      <div class="nav-tabs" role="tablist" aria-label="Caregiver views">
+        <button id="tab-live" role="tab" type="button" aria-selected="true" aria-controls="panel-live">Live Operations</button>
+        <button id="tab-schedules" role="tab" type="button" aria-selected="false" aria-controls="panel-schedules">Schedules &amp; Slots</button>
+        <button id="tab-history" role="tab" type="button" aria-selected="false" aria-controls="panel-history">History &amp; Adherence</button>
+        <button id="tab-profile" role="tab" type="button" aria-selected="false" aria-controls="panel-profile">Patient Profile</button>
       </div>
-    </div>
+    </nav>
     {% endif %}
-    <p id="conn-status" class="conn" role="status" data-mode="connecting">
-      <span class="dot" aria-hidden="true"></span><span class="conn-text">Connecting…</span>
-    </p>
+
+    <div class="head-actions">
+      {% if page == 'caregiver' %}
+      <div class="notif">
+        <button id="notif-bell" class="bell-button" type="button" aria-label="Notifications" aria-expanded="false" aria-controls="notif-panel">
+          {{ icon("bell") }}
+          <span id="bell-badge" class="bell-badge" hidden>0</span>
+        </button>
+        <section id="notif-panel" class="notif-panel" aria-label="Notifications" hidden>
+          <div class="notif-head">
+            <h2>Alerts <span id="notif-unread" class="notif-unread"></span></h2>
+            <button id="notif-close" class="close-button" type="button" aria-label="Close notifications">&times;</button>
+          </div>
+          <div class="notif-tools">
+            <p id="needs-ack" class="needs-ack" hidden></p>
+            <button id="ack-all" class="btn btn-secondary btn-tiny" type="button">Acknowledge all</button>
+          </div>
+          <ul id="notification-list" class="notification-list"></ul>
+        </section>
+      </div>
+      {% endif %}
+
+      <p id="conn-status" class="conn" data-mode="connecting" role="status">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="conn-text">Connecting</span>
+      </p>
+    </div>
   </header>
+
+  {% block hero %}{% endblock %}
 
   <main id="main" class="page" tabindex="-1">
     {% block content %}{% endblock %}
   </main>
 
-  <footer class="footer">Software demo only · the robot and dispenser are simulated · times are simulated-clock time</footer>
+  <footer class="footer">
+    MediAgent · Automated Medication Delivery &amp; Monitoring
+  </footer>
+
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </body>
 </html>
