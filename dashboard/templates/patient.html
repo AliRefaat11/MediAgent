@@ -1,21 +1,38 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
 {% block title %}Patient{% endblock %}
+{% block page_id %}patient{% endblock %}
+
 {% block content %}
-<h1 class="visually-hidden">Patient</h1>
-<button id="sound-unlock" class="sound-unlock patient-unlock" type="button" hidden>
-  {{ icon("bell") }} <span>Tap here to turn on reminder sounds</span>
-</button>
-<section id="patient-card" class="patient-card" data-mode="idle" aria-labelledby="patient-title">
-  <span class="patient-icon" aria-hidden="true">{{ icon("pill", "icon icon-xl") }}</span>
-  <div aria-live="polite" aria-atomic="true">
-    <h2 id="patient-title" class="patient-title">No medicine right now</h2>
-    <p id="patient-message" class="patient-message">You can relax. We will tell you when it is time.</p>
+<section id="patient-card" class="patient-card anim-rise" data-mode="idle" aria-live="polite">
+  <div class="patient-profile-banner">
+    {% if patient.primary_photo %}
+    <img id="patient-profile-photo" src="{{ patient.primary_photo }}" alt="{{ patient.name }}" class="patient-avatar avatar-md">
+    {% else %}
+    <span id="patient-profile-initials" class="patient-avatar-fallback sm">{{ patient.name[0] | upper }}</span>
+    {% endif %}
+    <div class="patient-profile-meta">
+      <span class="pill pill-accent" id="patient-profile-code">{{ patient.code }}</span>
+      <strong id="patient-profile-name">{{ patient.name }}</strong>
+      <span class="muted" id="patient-profile-age">Age {{ patient.age }}</span>
+    </div>
   </div>
-  <p id="medicine" class="patient-med" hidden></p>
-  <button id="confirm-button" class="btn btn-primary btn-huge" type="button" disabled>
-    {{ icon("check", "icon icon-lg") }} <span>I took my medicine</span>
+
+  <div id="patient-icon" class="patient-icon" aria-hidden="true">
+    <span class="icon-xl">{{ icon("pill") }}</span>
+  </div>
+
+  <div>
+    <h1 id="patient-title" class="patient-title">No Medicine Due</h1>
+    <p id="patient-message" class="patient-message">You are all caught up. We will alert you when it is time for your next dose.</p>
+  </div>
+
+  <p id="patient-med" class="patient-med" hidden></p>
+
+  <button id="patient-confirm" class="btn btn-primary btn-huge" type="button" hidden>
+    I Took My Medicine
   </button>
+
   <p id="patient-next" class="patient-next"></p>
 </section>
 {% endblock %}

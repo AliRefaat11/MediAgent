@@ -3,3 +3,9 @@ data/*.db-*
 __pycache__/
 .env
 .venv/
+
+.venv/
+__pycache__/
+*.db
+*.sqlite3
+dashboard/static/uploads/patients/*
