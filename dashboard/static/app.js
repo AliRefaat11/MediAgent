@@ -1,107 +1,50 @@
-"use strict";
+/* MediAgent — Single-Patient Profile & Classic Caregiver Dashboard Client */
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
-// One script for every page (home, caregiver, patient, robot). Each feature
-// only runs when its elements exist on the current page.
-
-const $ = (selector) => document.querySelector(selector);
-const $$ = (selector) => [...document.querySelectorAll(selector)];
-const PAGE = document.body.dataset.page;
-
-const LEVEL_LABEL = { info: "Info", warning: "Warning", critical: "Critical" };
-const REASONS = {
-  path_blocked: "Path blocked",
-  lost_line: "Robot lost its line",
-  low_battery: "Robot battery too low",
-  delivery_timeout: "Delivery took too long",
-  load_failed: "Dispenser could not load the dose",
-  robot_unavailable: "Robot unavailable",
-  not_confirmed: "Patient did not confirm in time",
-  past_grace_window: "Not delivered before the grace window ended",
-  slot_empty: "Dispenser slot is empty",
-  dispenser_offline: "Dispenser offline",
-  robot_offline: "Robot offline (no heartbeat)",
-  emergency_stop: "Emergency stop pressed",
-};
-const DAY_LABEL = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
-const ROBOT_LABEL = {
-  IDLE: "Idle",
-  DELIVERING: "Delivering",
-  WAITING_CONFIRM: "With patient",
-  RETURNING: "Returning",
-  CHARGING: "Charging",
-  EMERGENCY_STOP: "Emergency stop",
-  OFFLINE: "Offline",
-};
-const ROBOT_TEXT = {
-  IDLE: "Waiting at the dock",
-  DELIVERING: "On the way to the patient",
-  WAITING_CONFIRM: "With the patient, waiting for confirmation",
-  RETURNING: "Heading back to the dock",
-  CHARGING: "Charging at the dock",
-  EMERGENCY_STOP: "Stopped. Release the emergency stop to continue",
-  OFFLINE: "No heartbeat from the robot",
-};
-
-// Delivery cycle stages reported by the backend -> stepper position.
-// Steps: 0 Dose due, 1 Deliver, 2 Alert, 3 Detect, 4 Return, 5 = all done.
 const STAGES = {
-  due: { label: "Dose due", step: 0 },
-  loading: { label: "Loading in dispenser", step: 0 },
-  delivering: { label: "Delivering", step: 1 },
-  arrived: { label: "Arrived at patient", step: 1 },
-  waiting: { label: "Waiting for confirmation", step: 2 },
-  taken: { label: "Dose taken", step: 3 },
-  missed: { label: "Not confirmed, caregiver alerted", step: 3 },
-  failed: { label: "Delivery failed, caregiver alerted", step: null },
-  returning: { label: "Returning to dock", step: 4 },
-  charging: { label: "Charging", step: 4 },
-  complete: { label: "Cycle complete", step: 5 },
+  due: { step: 0, label: "Dispensing dose" },
+  loading: { step: 0, label: "Loading pill chamber" },
+  delivering: { step: 1, label: "In transit to patient" },
+  arrived: { step: 2, label: "Alerting patient" },
+  waiting_confirm: { step: 3, label: "Waiting for patient confirmation" },
+  returning: { step: 4, label: "Returning to dock" },
+  complete: { step: 4, label: "Cycle complete" },
+  failed: { step: 1, label: "Delivery interrupted" },
 };
-const FAILED_AT_DUE = new Set(["load_failed", "robot_unavailable", "slot_empty", "dispenser_offline"]);
 
-const known = new Map(); // notification id -> notification
-let notificationsReady = false;
-let simNow = null; // simulated clock (it runs faster than real time)
+const FAILED_AT_DUE = new Set(["empty_slot", "jam", "dispense_error", "no_stock"]);
+
+const REASON_LABEL = {
+  patient_confirmed: "Confirmed by patient",
+  timeout: "Patient did not confirm in time",
+  estop: "Emergency stop pressed",
+  empty_slot: "Dispenser slot empty",
+  lost_line: "Navigation path lost",
+  low_battery: "Battery too low",
+  offline: "Device offline",
+};
+
+const DAY_SHORT = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
+
 let lastSnapshot = null;
-let patientConfirmedAt = null;
-const prefs = loadPrefs();
+let simNow = null;
+let editingId = null;
+let patientConfirmedAt = 0;
+let patientProfile = null;
+let allSchedules = [];
+let allHistory = [];
+let allUpcoming = [];
+let historyStatusFilter = "all";
+let historySearchTerm = "";
 
-// ------------------------------------------------------------------ helpers
-
-function loadPrefs() {
-  const defaults = { alerts: false, lastRead: 0 };
-  try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem("mediagent.prefs") || "{}") };
-  } catch {
-    return defaults;
-  }
-}
+const known = new Map();
+const prefs = {
+  alerts: localStorage.getItem("mediagent_alerts") === "1",
+};
 
 function savePrefs() {
-  try {
-    localStorage.setItem("mediagent.prefs", JSON.stringify(prefs));
-  } catch {
-    /* storage unavailable: preferences last for this page only */
-  }
-}
-
-function setText(selector, text) {
-  const node = typeof selector === "string" ? $(selector) : selector;
-  if (node && node.textContent !== text) node.textContent = text;
-}
-
-function formatTime(ts, withSeconds = true) {
-  if (ts == null) return "";
-  const date = new Date(ts * 1000);
-  const options = withSeconds ? { hour: "2-digit", minute: "2-digit", second: "2-digit" } : { hour: "2-digit", minute: "2-digit" };
-  const time = date.toLocaleTimeString([], options);
-  const reference = simNow ? new Date(simNow * 1000) : new Date();
-  const sameDay = reference.toDateString() === date.toDateString();
-  return sameDay ? time : `${date.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
-}
-
-function reasonText(reason) {
-  return reason ? REASONS[reason] ?? reason.replaceAll("_", " ") : "";
+  localStorage.setItem("mediagent_alerts", prefs.alerts ? "1" : "0");
 }
 
 function el(tag, props = {}, ...children) {
@@ -109,10 +52,19 @@ function el(tag, props = {}, ...children) {
   for (const [key, value] of Object.entries(props)) {
     if (key === "class") node.className = value;
     else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
-    else if (value !== undefined && value !== null && value !== false) node.setAttribute(key, value === true ? "" : value);
+    else if (value !== undefined && value !== null && value !== false) {
+      node.setAttribute(key, value === true ? "" : value);
+    }
   }
-  for (const child of children) if (child != null) node.append(child);
+  for (const child of children) {
+    if (child != null) node.append(child);
+  }
   return node;
+}
+
+function setText(target, value) {
+  const node = typeof target === "string" ? $(target) : target;
+  if (node) node.textContent = value ?? "";
 }
 
 async function api(path, options = {}) {
@@ -127,33 +79,209 @@ async function api(path, options = {}) {
   try {
     data = await response.json();
   } catch {
-    /* empty body */
+    /* ignore non-JSON */
   }
   if (!response.ok) {
-    const error = new Error(`${init.method || "GET"} ${path} failed (${response.status})`);
-    error.status = response.status;
-    error.errors = data?.errors ?? { server: error.message };
-    throw error;
+    const err = new Error(`${init.method || "GET"} ${path} failed (${response.status})`);
+    err.status = response.status;
+    err.errors = data?.errors ?? { server: err.message };
+    throw err;
   }
   return data;
 }
 
-function throttle(fn, ms) {
-  let last = 0;
-  let timer = null;
-  return () => {
-    const wait = last + ms - Date.now();
-    if (wait <= 0) {
-      last = Date.now();
-      fn();
-    } else if (!timer) {
-      timer = setTimeout(() => {
-        timer = null;
-        last = Date.now();
-        fn();
-      }, wait);
+function formatTime(ts, withSeconds = true) {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000);
+  return d.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(withSeconds ? { second: "2-digit" } : {}),
+  });
+}
+
+function reasonText(code) {
+  if (!code) return "";
+  return REASON_LABEL[code] || code.replace(/_/g, " ");
+}
+
+function avatarNode(profile, sizeClass = "avatar-lg") {
+  if (profile?.primary_photo) {
+    return el("img", {
+      src: profile.primary_photo,
+      alt: profile.name || "Patient",
+      class: `patient-avatar ${sizeClass}`,
+    });
+  }
+  const letter = ((profile?.name || "P")[0] || "P").toUpperCase();
+  return el("span", { class: `patient-avatar-fallback ${sizeClass}` }, letter);
+}
+
+// -------------------------------------------------------------------- tabs
+
+function switchTab(tabId) {
+  const tab = $(`#${tabId}`);
+  if (!tab) return;
+  $$('.nav-tabs [role="tab"]').forEach((btn) => {
+    btn.setAttribute("aria-selected", String(btn.id === tabId));
+  });
+  $$(".tab-panel").forEach((panel) => {
+    panel.hidden = panel.id !== tab.getAttribute("aria-controls");
+  });
+}
+
+function initTabs() {
+  $$('.nav-tabs [role="tab"]').forEach((tab) => {
+    tab.addEventListener("click", () => switchTab(tab.id));
+  });
+  $("#jump-to-schedules")?.addEventListener("click", () => switchTab("tab-schedules"));
+}
+
+// --------------------------------------------------- single patient profile
+
+async function loadPatientProfile() {
+  try {
+    patientProfile = await api("/patient-profile");
+    renderPatientProfileUI();
+  } catch (err) {
+    console.error("Failed to load patient profile", err);
+  }
+}
+
+function renderPatientProfileUI() {
+  if (!patientProfile) return;
+
+  // Caregiver KPI & hero summary
+  setText("#caregiver-patient-name", patientProfile.name);
+  setText(
+    "#hero-patient-summary",
+    `${patientProfile.name} (${patientProfile.code}, Age ${patientProfile.age}) · Automated delivery, slots, and schedules.`
+  );
+
+  // Caregiver Profile Tab inputs & gallery
+  setText("#profile-code-badge", patientProfile.code);
+  const nameInput = $("#sp-name");
+  const ageInput = $("#sp-age");
+  if (nameInput && document.activeElement !== nameInput) nameInput.value = patientProfile.name;
+  if (ageInput && document.activeElement !== ageInput) ageInput.value = String(patientProfile.age);
+
+  const preview = $("#profile-avatar-preview");
+  if (preview) {
+    preview.replaceChildren(avatarNode(patientProfile, "avatar-lg"));
+  }
+
+  const gallery = $("#single-patient-gallery");
+  if (gallery) {
+    gallery.replaceChildren();
+    if (!patientProfile.photos || patientProfile.photos.length === 0) {
+      gallery.append(el("p", { class: "empty" }, "No photos uploaded yet. Click '+ Add Photos' above to add photos."));
+    } else {
+      for (const photo of patientProfile.photos) {
+        gallery.append(
+          el(
+            "div",
+            { class: `gallery-item ${photo.is_primary ? "is-primary" : ""}` },
+            el("img", { src: photo.url, alt: `${patientProfile.name} photo` }),
+            el(
+              "div",
+              { class: "gallery-actions" },
+              photo.is_primary
+                ? el("span", { class: "pill pill-good" }, "Main")
+                : el(
+                    "button",
+                    {
+                      type: "button",
+                      class: "btn btn-secondary btn-tiny",
+                      onclick: () => setPrimaryPhoto(photo.id),
+                    },
+                    "Set Main"
+                  ),
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: "btn btn-ghost btn-tiny",
+                  onclick: () => removePatientPhoto(photo.id),
+                },
+                "×"
+              )
+            )
+          )
+        );
+      }
     }
-  };
+  }
+
+  // Live update on Patient Page if open
+  setText("#patient-profile-code", patientProfile.code);
+  setText("#patient-profile-name", patientProfile.name);
+  setText("#patient-profile-age", `Age ${patientProfile.age}`);
+  const pPhoto = $("#patient-profile-photo");
+  if (pPhoto && patientProfile.primary_photo) {
+    pPhoto.src = patientProfile.primary_photo;
+  }
+}
+
+function initSingleProfileForm() {
+  const form = $("#single-profile-form");
+  if (form) {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = $("#profile-form-errors");
+      errBox.hidden = true;
+      const submit = $("#profile-submit");
+      submit.disabled = true;
+
+      try {
+        const res = await api("/patient-profile", {
+          method: "PUT",
+          json: {
+            name: $("#sp-name").value,
+            age: $("#sp-age").value,
+          },
+        });
+        patientProfile = res.patient;
+        renderPatientProfileUI();
+        setText("#profile-form-status", "Patient profile details saved.");
+      } catch (err) {
+        errBox.textContent = Object.values(err.errors || { err: "Could not save profile" }).join(" ");
+        errBox.hidden = false;
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  }
+
+  const fileInput = $("#sp-photos-input");
+  const addBtn = $("#sp-add-photos-btn");
+  if (fileInput && addBtn) {
+    addBtn.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", async () => {
+      if (!fileInput.files?.length) return;
+      const fd = new FormData();
+      for (const f of fileInput.files) fd.append("photos", f);
+      const res = await fetch("/patient-profile/photos", { method: "POST", body: fd });
+      if (res.ok) {
+        const data = await res.json();
+        patientProfile = data.patient;
+        renderPatientProfileUI();
+        setText("#profile-form-status", "Photos added to patient profile.");
+      }
+      fileInput.value = "";
+    });
+  }
+}
+
+async function setPrimaryPhoto(photoId) {
+  const res = await api(`/patient-profile/photos/${photoId}/primary`, { method: "POST" });
+  patientProfile = res.patient;
+  renderPatientProfileUI();
+}
+
+async function removePatientPhoto(photoId) {
+  const res = await api(`/patient-profile/photos/${photoId}`, { method: "DELETE" });
+  patientProfile = res.patient;
+  renderPatientProfileUI();
 }
 
 // -------------------------------------------------------------------- state
@@ -161,67 +289,108 @@ function throttle(fn, ms) {
 function renderState(snapshot) {
   if (snapshot.now) simNow = snapshot.now;
   lastSnapshot = { ...(lastSnapshot || {}), ...snapshot };
-  const state = snapshot.robot_state;
-  const battery = Math.round(snapshot.battery);
+
+  if (snapshot.patient_profile) {
+    patientProfile = snapshot.patient_profile;
+    renderPatientProfileUI();
+  }
+
+  const state = snapshot.robot_state || "IDLE";
   const cycle = snapshot.cycle;
   const cycleActive = cycle && STAGES[cycle.stage] && cycle.stage !== "complete";
+  const code = patientProfile?.code || "PAT-001";
 
-  // Robot page
-  const stateLabel = ROBOT_LABEL[state] ?? state;
-  setText("#robot-state", stateLabel);
-  setText("#robot-state-text", ROBOT_TEXT[state] ?? "");
-  setText("#battery", `${battery}%`);
-  const bar = $("#battery-bar");
-  if (bar) {
-    bar.style.width = `${Math.max(0, Math.min(100, snapshot.battery))}%`;
-    bar.dataset.level = battery < 15 ? "bad" : battery < 30 ? "warn" : "good";
-  }
-  setText("#battery-text", battery < 15 ? "Critical: too low to deliver" : battery < 30 ? "Low: will charge before delivering" : "Good");
-  setText("#robot-task", snapshot.active_dose?.medication ?? "No task");
-  setText("#robot-task-stage", cycleActive ? STAGES[cycle.stage].label : "");
-  const screen = $("#robot-screen");
-  if (screen) {
-    screen.dataset.on = String(Boolean(snapshot.alert_on));
-    setText(screen, snapshot.alert_on ? snapshot.alert_text || "Alert on" : "Screen off");
-  }
-  $$("#state-sequence li").forEach((step) => {
-    const current = step.dataset.state === state;
-    step.classList.toggle("current", current);
-    if (current) step.setAttribute("aria-current", "step");
-    else step.removeAttribute("aria-current");
-  });
-
-  // Caregiver summary cards
-  setText("#caregiver-robot-state", stateLabel);
-  setText("#summary-battery", `Battery ${battery}%`);
+  setText("#caregiver-robot-state", `${code} · ${state.replace(/_/g, " ")}`);
   setText("#summary-dose", cycleActive ? cycle.medication : "None");
   setText(
     "#summary-next",
     cycleActive
       ? STAGES[cycle.stage].label
       : snapshot.next_dose
-        ? `Next: ${snapshot.next_dose.medication} at ${formatTime(snapshot.next_dose.due_ts, false)}`
-        : "Nothing scheduled",
+      ? `Next: ${snapshot.next_dose.medication} at ${formatTime(snapshot.next_dose.due_ts, false)}`
+      : "Idle"
   );
 
-  // Home page
-  setText("[data-home-robot]", `Now: ${(ROBOT_TEXT[state] ?? state).toLowerCase()} · battery ${battery}%`);
-  setText("[data-home-patient]", snapshot.active_dose ? `Now: ${snapshot.active_dose.medication} in progress` : "Now: no medicine due");
+  const estopBtn = $("#btn-estop");
+  const releaseBtn = $("#btn-release-estop");
+  if (estopBtn && releaseBtn) {
+    const isStopped = state === "ESTOP" || state === "EMERGENCY_STOP";
+    estopBtn.hidden = isStopped;
+    releaseBtn.hidden = !isStopped;
+  }
 
+  renderSlots(snapshot.slots || []);
   renderPatient(snapshot);
   renderCycle(snapshot);
   if (snapshot.notifications) ingestNotifications(snapshot.notifications);
 }
 
+function renderSlots(slots) {
+  const grid = $("#slot-grid");
+  const picker = $("#slot-picker-buttons");
+  if (grid) {
+    grid.replaceChildren();
+    const items = slots.length
+      ? slots
+      : [1, 2, 3, 4].map((n) => ({ slot: n, medication: null, count: 0 }));
+
+    for (const s of items) {
+      const assigned = Boolean(s.medication);
+      grid.append(
+        el(
+          "div",
+          { class: `slot-card ${assigned ? "is-assigned" : ""}` },
+          el(
+            "div",
+            { class: "slot-card-top" },
+            el("span", { class: "slot-num" }, `Slot ${s.slot}`),
+            el(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-tiny",
+                onclick: () => api("/sim/dispenser/refill", { method: "POST", json: { slot: s.slot } }),
+              },
+              "Refill"
+            )
+          ),
+          el("div", { class: "slot-med" }, s.medication || "Empty / unassigned"),
+          el("div", { class: "slot-meta" }, assigned ? `${s.count ?? 1} dose(s) ready` : "Available")
+        )
+      );
+    }
+  }
+
+  if (picker && picker.children.length === 0) {
+    for (let n = 1; n <= 4; n++) {
+      picker.append(
+        el(
+          "button",
+          {
+            type: "button",
+            class: "slot-pick-btn",
+            onclick: () => {
+              const input = $("#f-slot");
+              if (input) input.value = String(n);
+            },
+          },
+          `Slot ${n}`
+        )
+      );
+    }
+  }
+}
+
 function renderPatient(snapshot) {
   const card = $("#patient-card");
   if (!card) return;
+
   const cycle = snapshot.cycle;
   const waiting = snapshot.robot_state === "WAITING_CONFIRM";
-  // Outcome messages ("Thank you", "delayed"...) stay up for 2 simulated minutes.
   const recent = cycle && simNow != null && simNow - cycle.since < 120;
   const fresh = (c) => c.stage !== "complete" || recent;
   const medication = cycle?.medication ?? snapshot.active_dose?.medication ?? "";
+
   let mode = "idle";
   if (waiting) mode = "waiting";
   else if (cycle && ["due", "loading"].includes(cycle.stage)) mode = "preparing";
@@ -232,24 +401,35 @@ function renderPatient(snapshot) {
   if (mode === "waiting" && patientConfirmedAt && Date.now() - patientConfirmedAt < 5000) mode = "done";
 
   const copy = {
-    idle: ["No medicine right now", "You can relax. We will tell you when it is time."],
-    preparing: ["Getting your medicine ready", "The dispenser is preparing your dose."],
-    coming: ["Your medicine is on its way", "The robot is bringing it to you now."],
-    waiting: ["Time to take your medicine", "Take the medicine from the robot, then press the big button."],
-    done: ["Thank you!", "Your dose has been recorded."],
-    missed: ["We let your caregiver know", "Your caregiver will check in with you soon."],
-    delayed: ["Your medicine is delayed", "Your caregiver has been told and will help."],
+    idle: ["No Medicine Due", "You are all caught up. We will alert you when it is time for your next dose."],
+    preparing: ["Getting Your Medicine Ready", "Your medication is being prepared now."],
+    coming: ["Medicine On The Way", "Your scheduled dose is arriving shortly."],
+    waiting: ["Time To Take Your Medicine", "Please take your medicine and tap the button below to confirm."],
+    done: ["Thank You!", "Your dose has been recorded."],
+    missed: ["Caregiver Notified", "Your caregiver has been alerted and will check in with you."],
+    delayed: ["Medicine Delayed", "Your caregiver has been notified and will assist you."],
   }[mode];
+
   card.dataset.mode = mode;
   setText("#patient-title", copy[0]);
   setText("#patient-message", copy[1]);
-  const med = $("#medicine");
-  med.hidden = !["waiting", "coming", "preparing"].includes(mode) || !medication;
-  setText(med, medication);
-  $("#confirm-button").disabled = !waiting || mode === "done";
+
+  const med = $("#patient-med");
+  if (med) {
+    med.hidden = !["waiting", "coming", "preparing"].includes(mode) || !medication;
+    setText(med, medication);
+  }
+
+  const btn = $("#patient-confirm");
+  if (btn) {
+    btn.hidden = mode !== "waiting";
+    btn.disabled = !waiting || mode === "done";
+  }
+
+  const nextDose = allUpcoming[0] || snapshot.next_dose;
   setText(
     "#patient-next",
-    snapshot.next_dose ? `Next medicine: ${snapshot.next_dose.medication} at ${formatTime(snapshot.next_dose.due_ts, false)}` : "",
+    nextDose ? `Next medicine: ${nextDose.medication} at ${formatTime(nextDose.due_ts, false)}` : ""
   );
 }
 
@@ -265,12 +445,18 @@ function renderCycle(snapshot) {
   if (cycle?.stage === "failed") current = failedAt ?? 1;
 
   if (!cycle || !stage) {
-    setText(status, "No active dose");
+    setText(status, "Ready for next dose");
   } else {
-    const reason = cycle.result === "failed" || cycle.result === "missed" ? ` (${reasonText(cycle.reason)})` : "";
+    const reason =
+      cycle.result === "failed" || cycle.result === "missed" ? ` (${reasonText(cycle.reason)})` : "";
     setText(status, `${stage.label}${reason} · ${cycle.medication} · since ${formatTime(cycle.since)}`);
   }
-  status.dataset.tone = cycle?.result === "failed" || cycle?.result === "missed" ? "bad" : cycle?.result === "taken" ? "good" : "";
+  status.dataset.tone =
+    cycle?.result === "failed" || cycle?.result === "missed"
+      ? "bad"
+      : cycle?.result === "taken"
+      ? "good"
+      : "";
 
   $$(".stepper li").forEach((item) => {
     const index = Number(item.dataset.step);
@@ -287,595 +473,380 @@ function renderCycle(snapshot) {
       label = "Done";
     } else if (index === current) {
       kind = "current";
-      label = "In progress";
+      label = "Active";
     }
     item.className = kind;
     setText(item.querySelector(".step-state"), label);
-    if (index === current) item.setAttribute("aria-current", "step");
-    else item.removeAttribute("aria-current");
   });
 
   const failurePath = $("#failure-path");
-  const alerted = failedAt !== null;
-  failurePath.classList.toggle("active", alerted);
-  setText(failurePath.querySelector(".step-state"), alerted ? "Triggered" : "Not triggered");
-
-  const parts = [];
-  if (snapshot.queued > 1 || (snapshot.queued === 1 && cycle?.stage !== "due")) {
-    parts.push(`${snapshot.queued} dose${snapshot.queued === 1 ? "" : "s"} queued, waiting for the robot`);
-  }
-  if (snapshot.next_dose) parts.push(`Next: ${snapshot.next_dose.medication} at ${formatTime(snapshot.next_dose.due_ts, false)}`);
-  setText("#queue-info", parts.join(" · "));
-}
-
-// ------------------------------------------------------------ notifications
-
-function ingestNotifications(list) {
-  let changed = false;
-  for (const notification of list) {
-    const previous = known.get(notification.id);
-    if (!previous) {
-      known.set(notification.id, notification);
-      changed = true;
-      if (notificationsReady) announce(notification);
-    } else if ((notification.repeat ?? 0) > (previous.repeat ?? 0) && !previous.acked) {
-      // An unacknowledged critical alert repeats until someone acknowledges it.
-      known.set(notification.id, { ...previous, ...notification });
-      changed = true;
-      document.getElementById(`toast-${notification.id}`)?.remove();
-      if (notificationsReady) announce(notification);
-    } else if (previous.acked !== notification.acked) {
-      known.set(notification.id, { ...previous, ...notification });
-      changed = true;
-      if (notification.acked) removeToast(notification.id);
-    }
-  }
-  if (changed) renderNotifications();
-}
-
-function needsAck(notification) {
-  return notification.level !== "info" && !notification.acked;
-}
-
-function isUnread(notification) {
-  return notification.ts > prefs.lastRead || needsAck(notification);
-}
-
-function renderNotifications() {
-  const all = [...known.values()].sort((a, b) => b.ts - a.ts);
-  const unread = all.filter(isUnread).length;
-  const pending = all.filter(needsAck);
-  const critical = pending.filter((n) => n.level === "critical").length;
-  const plural = pending.length === 1 ? "" : "s";
-
-  // Badges on every page (nav link and the caregiver Live tab).
-  $$("[data-ack-badge]").forEach((badge) => {
-    badge.hidden = pending.length === 0;
-    badge.textContent = String(pending.length);
-    badge.setAttribute("aria-label", `${pending.length} alert${plural} to acknowledge`);
-    badge.dataset.level = critical ? "critical" : "warning";
-  });
-  setText("[data-home-alerts]", pending.length ? `${pending.length} alert${plural} need attention` : "No alerts need attention");
-
-  setText("#unread-count", `${unread} unread`);
-  updateBacklogToast();
-  const bell = $("#notif-button");
-  if (bell) {
-    const count = $("#notif-count");
-    count.hidden = unread === 0;
-    count.textContent = unread > 99 ? "99+" : String(unread);
-    count.dataset.level = critical ? "critical" : pending.length ? "warning" : "info";
-    bell.setAttribute(
-      "aria-label",
-      `Notifications: ${unread} unread${pending.length ? `, ${pending.length} need${pending.length === 1 ? "s" : ""} acknowledgement` : ""}`,
-    );
-  }
-  setText("#summary-alerts", pending.length ? `${pending.length} to acknowledge` : "All clear");
-  const alertsCard = $("#summary-alerts-card");
-  if (alertsCard) alertsCard.dataset.tone = critical ? "bad" : pending.length ? "warn" : "";
-  document.title = `${pending.length ? `(${pending.length}) ` : ""}${document.title.replace(/^\(\d+\) /, "")}`;
-
-  const list = $("#notification-list");
-  if (!list) return;
-  list.replaceChildren();
-  if (all.length === 0) list.append(el("li", { class: "empty" }, "No notifications yet"));
-  for (const notification of all.slice(0, 50)) {
-    const item = el(
-      "li",
-      { class: `notification level-${notification.level}${isUnread(notification) ? " unread" : ""}` },
-      el("span", { class: "level-badge" }, LEVEL_LABEL[notification.level] ?? notification.level),
-      el("span", { class: "notification-time" }, formatTime(notification.ts)),
-      el("p", { class: "notification-message" }, notification.message),
-    );
-    if (needsAck(notification)) {
-      item.append(el("button", { class: "btn btn-secondary btn-small", type: "button", onclick: () => acknowledge(notification.id) }, "Acknowledge"));
-    } else if (notification.level !== "info") {
-      item.append(el("span", { class: "acked" }, "Acknowledged"));
-    }
-    list.append(item);
-  }
-  const needs = $("#needs-ack");
-  needs.hidden = pending.length === 0;
-  needs.textContent = `${pending.length} alert${plural} need${pending.length === 1 ? "s" : ""} acknowledgement`;
-}
-
-async function acknowledge(id) {
-  try {
-    await api(`/notifications/${encodeURIComponent(id)}/ack`, { method: "POST" });
-    const notification = known.get(id);
-    if (notification) known.set(id, { ...notification, acked: true });
-    const panel = $("#notif-panel");
-    const focusWasInPanel = panel?.contains(document.activeElement);
-    removeToast(id);
-    renderNotifications();
-    if (focusWasInPanel) ($("#notification-list .btn") ?? panel).focus();
-  } catch (error) {
-    console.error(error);
-    $$(".js-trigger-status").forEach((node) => setText(node, `Could not acknowledge: ${Object.values(error.errors).join("; ")}`));
+  if (failurePath) {
+    const alerted = failedAt !== null;
+    failurePath.classList.toggle("active", alerted);
+    setText(failurePath.querySelector(".step-state"), alerted ? "Triggered" : "Standby");
   }
 }
 
-function announce(notification) {
-  if (PAGE !== "caregiver") return; // toasts, sound and desktop alerts are for the caregiver
-  showToast(notification);
-  if (!prefs.alerts || notification.level === "info") return;
-  beep(notification.level === "critical" ? 2 : 1);
-  if ("Notification" in window && Notification.permission === "granted") {
-    try {
-      const desktop = new Notification(`MediAgent ${LEVEL_LABEL[notification.level]}`, { body: notification.message, tag: notification.id });
-      desktop.onclick = () => {
-        window.focus();
-        openNotifications();
-      };
-    } catch (error) {
-      console.error(error);
-    }
-  }
-}
-
-function showToast(notification) {
-  const container = $(notification.level === "info" ? "#toast-polite" : "#toast-assertive");
-  if (!container || document.getElementById(`toast-${notification.id}`)) return;
-  const urgent = notification.level !== "info";
-  const toast = el(
-    "div",
-    { class: `toast level-${notification.level}`, id: `toast-${notification.id}`, role: urgent ? "alert" : "status" },
-    el(
-      "div",
-      { class: "toast-head" },
-      el("strong", { class: "level-badge" }, LEVEL_LABEL[notification.level] ?? notification.level),
-      el("span", { class: "notification-time" }, formatTime(notification.ts)),
-    ),
-    el("p", {}, notification.message),
-  );
-  const actions = el("div", { class: "toast-actions" });
-  if (urgent) actions.append(el("button", { class: "btn btn-primary btn-small", type: "button", onclick: () => acknowledge(notification.id) }, "Acknowledge"));
-  if (notification.level !== "critical") actions.append(el("button", { class: "btn btn-ghost btn-small", type: "button", onclick: () => removeToast(notification.id) }, "Dismiss"));
-  toast.append(actions);
-  container.append(toast);
-  // Critical toasts stay until acknowledged; the others fade out but remain in the list.
-  if (notification.level === "info") setTimeout(() => removeToast(notification.id), 6000);
-  if (notification.level === "warning") setTimeout(() => removeToast(notification.id), 20000);
-}
-
-function removeToast(id) {
-  document.getElementById(`toast-${id}`)?.remove();
-}
-
-function showBacklogToast() {
-  const container = $("#toast-assertive");
-  if (!container) return;
-  const toast = el(
-    "div",
-    { class: "toast level-critical", id: "toast-backlog", role: "alert" },
-    el("div", { class: "toast-head" }, el("strong", { class: "level-badge" }, "Critical")),
-    el("p", { id: "backlog-text" }, ""),
-    el(
-      "div",
-      { class: "toast-actions" },
-      el("button", { class: "btn btn-primary btn-small", type: "button", onclick: reviewAlerts }, "Review alerts"),
-    ),
-  );
-  container.append(toast);
-  updateBacklogToast();
-}
-
-function updateBacklogToast() {
-  const toast = $("#toast-backlog");
-  if (!toast) return;
-  const count = [...known.values()].filter((n) => n.level === "critical" && !n.acked).length;
-  if (count === 0) toast.remove();
-  else setText("#backlog-text", `${count} critical alert${count === 1 ? "" : "s"} still need${count === 1 ? "s" : ""} acknowledgement.`);
-}
-
-function reviewAlerts() {
-  openNotifications();
-  $("#notification-list .btn")?.focus();
-}
-
-// ------------------------------------------------------ notifications popup
-
-function openNotifications() {
-  const panel = $("#notif-panel");
-  if (!panel || !panel.hidden) return;
-  panel.hidden = false;
-  document.body.classList.add("notif-open");
-  $("#notif-button").setAttribute("aria-expanded", "true");
-  panel.focus();
-}
-
-function closeNotifications(returnFocus = true) {
-  const panel = $("#notif-panel");
-  if (!panel || panel.hidden) return;
-  panel.hidden = true;
-  document.body.classList.remove("notif-open");
-  $("#notif-button").setAttribute("aria-expanded", "false");
-  markAllRead(); // everything shown in the popup now counts as seen
-  if (returnFocus) $("#notif-button").focus();
-}
-
-function markAllRead() {
-  prefs.lastRead = Math.max(prefs.lastRead, ...[...known.values()].map((n) => n.ts));
-  savePrefs();
-  renderNotifications();
-}
-
-function initNotificationPopup() {
-  const button = $("#notif-button");
-  if (!button) return;
-  const panel = $("#notif-panel");
-  button.addEventListener("click", () => (panel.hidden ? openNotifications() : closeNotifications()));
-  $("#notif-close").addEventListener("click", () => closeNotifications());
-  $("#summary-open-notifs")?.addEventListener("click", () => openNotifications());
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !panel.hidden) closeNotifications();
-  });
-  // A click outside closes the popup without stealing focus from what was clicked.
-  document.addEventListener("click", (event) => {
-    if (panel.hidden) return;
-    if (event.target.closest(".notif, #summary-open-notifs, .toast")) return;
-    closeNotifications(false);
-  });
-}
-
-let audioContext = null;
-function beep(times) {
-  try {
-    audioContext ??= new window.AudioContext();
-    for (let i = 0; i < times; i += 1) {
-      const start = audioContext.currentTime + i * 0.3;
-      const oscillator = audioContext.createOscillator();
-      const gain = audioContext.createGain();
-      oscillator.frequency.value = 880;
-      gain.gain.setValueAtTime(0.2, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.2);
-      oscillator.connect(gain).connect(audioContext.destination);
-      oscillator.start(start);
-      oscillator.stop(start + 0.2);
-    }
-  } catch (error) {
-    console.error(error);
-  }
-}
-
-async function loadNotifications() {
-  ingestNotifications(await api("/notifications"));
-  if (!notificationsReady) {
-    notificationsReady = true;
-    renderNotifications();
-    // Unacknowledged critical alerts from before this page load stay on screen:
-    // one toast if there is a single alert, otherwise one summary toast.
-    const old = [...known.values()].filter((n) => n.level === "critical" && !n.acked);
-    if (old.length === 1) showToast(old[0]);
-    else if (old.length > 1) showBacklogToast();
-  }
-}
-
-// -------------------------------------------------------------------- tabs
-
-function initTabs() {
-  const tabs = $$('[role="tab"]');
-  if (!tabs.length) return;
-  function select(tab, focus) {
-    for (const other of tabs) {
-      const selected = other === tab;
-      other.setAttribute("aria-selected", String(selected));
-      other.tabIndex = selected ? 0 : -1;
-      document.getElementById(other.getAttribute("aria-controls")).hidden = !selected;
-    }
-    if (focus) tab.focus();
-    history.replaceState(null, "", `#${tab.dataset.tab}`);
-  }
-  tabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => select(tab, false));
-    tab.addEventListener("keydown", (event) => {
-      const moves = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 };
-      if (!(event.key in moves)) return;
-      event.preventDefault();
-      select(tabs[(moves[event.key] + tabs.length) % tabs.length], true);
-    });
-  });
-  const fromHash = tabs.find((tab) => `#${tab.dataset.tab}` === location.hash);
-  if (fromHash) select(fromHash, false);
-  // "#notifications" is a deep link that opens the notifications popup.
-  if (location.hash === "#notifications") setTimeout(openNotifications, 0);
-}
-
-// --------------------------------------------------------------- schedules
-
-let editingId = null;
-const form = $("#schedule-form");
-const fieldFor = { medication: "#f-medication", slot: "#f-slot", time_hhmm: "#f-time", days: "#f-days" };
+// ---------------------------------------------------------------- schedules
 
 async function loadSchedules() {
+  try {
+    allSchedules = await api("/schedules");
+  } catch (err) {
+    console.error("Failed to load schedules", err);
+  }
+  const activeCount = allSchedules.filter((s) => s.enabled).length;
+  const pill = $("#schedule-count-pill");
+  if (pill) {
+    pill.textContent = `${activeCount} active`;
+    pill.className = `pill ${activeCount > 0 ? "pill-good" : "pill-off"}`;
+  }
+
   const list = $("#schedule-list");
-  if (!list) return;
-  const schedules = await api("/schedules");
-  list.replaceChildren();
-  if (schedules.length === 0) {
-    list.append(el("li", { class: "empty" }, "No schedules yet. Add the first one with the form."));
-    return;
-  }
-  for (const schedule of schedules) {
-    const days = schedule.days.length ? schedule.days.map((d) => DAY_LABEL[d]).join(", ") : "Every day";
-    const name = `${schedule.medication} at ${schedule.time_hhmm}`;
-    list.append(
-      el(
-        "li",
-        { class: `schedule-card${schedule.enabled ? "" : " is-disabled"}` },
-        el("span", { class: "schedule-time" }, schedule.time_hhmm),
-        el(
-          "div",
-          { class: "schedule-info" },
-          el("strong", {}, schedule.medication),
-          el("span", { class: "muted" }, `Slot ${schedule.slot} · ${days}`),
-          el("span", { class: `pill ${schedule.enabled ? "pill-good" : "pill-off"}` }, schedule.enabled ? "Enabled" : "Paused"),
-        ),
-        el(
-          "div",
-          { class: "schedule-actions" },
-          el("button", { type: "button", class: "btn btn-secondary btn-small", "aria-label": `Edit ${name}`, onclick: () => startEdit(schedule) }, "Edit"),
+  if (list) {
+    list.replaceChildren();
+    if (allSchedules.length === 0) {
+      list.append(el("li", { class: "empty" }, "No schedules configured yet."));
+    } else {
+      for (const s of allSchedules) {
+        const dayStr =
+          s.days.length === 7 ? "Every day" : s.days.map((d) => DAY_SHORT[d] || d).join(", ");
+        list.append(
           el(
-            "button",
-            { type: "button", class: "btn btn-secondary btn-small", "aria-label": `${schedule.enabled ? "Pause" : "Resume"} ${name}`, onclick: () => toggleSchedule(schedule) },
-            schedule.enabled ? "Pause" : "Resume",
-          ),
-          el("button", { type: "button", class: "btn btn-danger btn-small", "aria-label": `Delete ${name}`, onclick: () => deleteSchedule(schedule) }, "Delete"),
-        ),
-      ),
-    );
-  }
-}
-
-function clearErrors() {
-  const box = $("#form-errors");
-  box.hidden = true;
-  box.replaceChildren();
-  for (const selector of Object.values(fieldFor)) $(selector).removeAttribute("aria-invalid");
-}
-
-function showErrors(errors) {
-  clearErrors();
-  const box = $("#form-errors");
-  box.append(el("strong", {}, "Please fix the following:"));
-  const list = el("ul");
-  for (const message of Object.values(errors)) list.append(el("li", {}, message));
-  box.append(list);
-  box.hidden = false;
-  let focused = false;
-  for (const field of Object.keys(errors)) {
-    const input = fieldFor[field] && $(fieldFor[field]);
-    if (!input) continue;
-    input.setAttribute("aria-invalid", "true");
-    if (!focused) {
-      (input.matches("fieldset") ? input.querySelector("input") : input).focus();
-      focused = true;
+            "li",
+            { class: `schedule-card ${s.enabled ? "" : "is-disabled"}` },
+            el("span", { class: "schedule-time" }, s.time_hhmm),
+            el(
+              "div",
+              { class: "schedule-info" },
+              el("strong", {}, s.medication),
+              el("span", { class: "muted" }, `Slot ${s.slot} · ${dayStr}`)
+            ),
+            el(
+              "div",
+              { class: "schedule-actions" },
+              el("button", { type: "button", class: "btn btn-secondary btn-tiny", onclick: () => startEdit(s) }, "Edit"),
+              el(
+                "button",
+                { type: "button", class: "btn btn-secondary btn-tiny", onclick: () => toggleSchedule(s) },
+                s.enabled ? "Pause" : "Resume"
+              ),
+              el("button", { type: "button", class: "btn btn-ghost btn-tiny", onclick: () => deleteSchedule(s) }, "Delete")
+            )
+          )
+        );
+      }
     }
   }
 }
 
-function resetForm() {
+function resetScheduleForm() {
+  const form = $("#schedule-form");
+  if (!form) return;
   editingId = null;
   form.reset();
   $("#f-enabled").checked = true;
-  setText("#form-heading", "Add a schedule");
-  setText("#form-submit", "Add schedule");
-  $("#form-cancel").hidden = true;
-  clearErrors();
+  const errBox = $("#form-errors");
+  if (errBox) errBox.hidden = true;
+  setText("#form-heading", "New Dose");
+  setText("#form-submit", "Save");
+  const cancel = $("#form-cancel");
+  if (cancel) cancel.hidden = true;
 }
 
 function startEdit(schedule) {
-  resetForm();
+  resetScheduleForm();
   editingId = schedule.id;
   $("#f-medication").value = schedule.medication;
   $("#f-slot").value = schedule.slot;
   $("#f-time").value = schedule.time_hhmm;
   $("#f-enabled").checked = schedule.enabled;
-  form.querySelectorAll('input[name="days"]').forEach((box) => {
+  $$('#schedule-form input[name="days"]').forEach((box) => {
     box.checked = schedule.days.includes(box.value);
   });
-  setText("#form-heading", `Edit: ${schedule.medication} at ${schedule.time_hhmm}`);
-  setText("#form-submit", "Save changes");
+  setText("#form-heading", `Edit: ${schedule.medication}`);
+  setText("#form-submit", "Save Changes");
   $("#form-cancel").hidden = false;
-  form.scrollIntoView({ behavior: "smooth", block: "start" });
-  $("#f-medication").focus();
+  $("#schedule-form").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function initScheduleForm() {
+  const form = $("#schedule-form");
   if (!form) return;
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const errBox = $("#form-errors");
+    if (errBox) errBox.hidden = true;
+
     const body = {
       medication: $("#f-medication").value,
       slot: $("#f-slot").value,
       time_hhmm: $("#f-time").value.slice(0, 5),
-      days: [...form.querySelectorAll('input[name="days"]:checked')].map((box) => box.value),
+      days: $$('input[name="days"]:checked', form).map((b) => b.value),
       enabled: $("#f-enabled").checked,
     };
+
     const submit = $("#form-submit");
     submit.disabled = true;
     try {
       const editing = editingId !== null;
-      const result = await api(editing ? `/schedules/${editingId}` : "/schedules", {
+      const res = await api(editing ? `/schedules/${editingId}` : "/schedules", {
         method: editing ? "PUT" : "POST",
         json: body,
       });
-      resetForm();
-      setText("#form-status", result?.pending ? "Saved; waiting for the system to apply it." : `Schedule ${editing ? "updated" : "added"}.`);
+      resetScheduleForm();
+      setText("#form-status", res?.pending ? "Saved; applying schedule." : `Schedule ${editing ? "updated" : "added"}.`);
       await Promise.all([loadSchedules(), loadDoses()]);
-    } catch (error) {
-      showErrors(error.errors);
+    } catch (err) {
+      if (errBox) {
+        errBox.textContent = Object.values(err.errors || { err: "Invalid schedule" }).join(" · ");
+        errBox.hidden = false;
+      }
     } finally {
       submit.disabled = false;
     }
   });
-  $("#form-cancel").addEventListener("click", () => {
-    resetForm();
+
+  $("#form-cancel")?.addEventListener("click", () => {
+    resetScheduleForm();
     setText("#form-status", "Edit cancelled.");
   });
 }
 
 async function toggleSchedule(schedule) {
-  try {
-    await api(`/schedules/${schedule.id}`, { method: "PUT", json: { enabled: !schedule.enabled } });
-    setText("#form-status", `${schedule.medication} at ${schedule.time_hhmm} ${schedule.enabled ? "paused" : "resumed"}.`);
-    await Promise.all([loadSchedules(), loadDoses()]);
-  } catch (error) {
-    setText("#form-status", `Could not update schedule: ${Object.values(error.errors).join("; ")}`);
-  }
+  await api(`/schedules/${schedule.id}`, { method: "PUT", json: { enabled: !schedule.enabled } });
+  await Promise.all([loadSchedules(), loadDoses()]);
 }
 
 async function deleteSchedule(schedule) {
-  if (!window.confirm(`Delete the schedule for ${schedule.medication} at ${schedule.time_hhmm}?`)) return;
-  try {
-    await api(`/schedules/${schedule.id}`, { method: "DELETE" });
-    if (editingId === schedule.id) resetForm();
-    setText("#form-status", `Schedule for ${schedule.medication} deleted.`);
-    await Promise.all([loadSchedules(), loadDoses()]);
-  } catch (error) {
-    setText("#form-status", `Could not delete schedule: ${Object.values(error.errors).join("; ")}`);
-  }
+  if (!window.confirm(`Delete schedule for ${schedule.medication}?`)) return;
+  await api(`/schedules/${schedule.id}`, { method: "DELETE" });
+  if (editingId === schedule.id) resetScheduleForm();
+  await Promise.all([loadSchedules(), loadDoses()]);
 }
 
 // ------------------------------------------------------------------- doses
 
 async function loadDoses() {
-  if (!$("#history-rows")) return;
-  const [history, upcoming] = await Promise.all([
-    api("/doses?status=taken,missed,failed&limit=100"),
-    api("/doses?status=pending,active&order=asc&limit=10"),
-  ]);
+  try {
+    const [history, upcoming] = await Promise.all([
+      api("/doses?status=taken,missed,failed&limit=100"),
+      api("/doses?status=pending,active&order=asc&limit=15"),
+    ]);
+    allHistory = history;
+    allUpcoming = upcoming;
+  } catch (err) {
+    console.error("Failed to load doses", err);
+  }
 
   const today = new Date((simNow ?? Date.now() / 1000) * 1000).toDateString();
   const counts = { taken: 0, missed: 0, failed: 0 };
-  for (const dose of history) {
-    if (new Date(dose.due_ts * 1000).toDateString() === today) counts[dose.status] += 1;
+  for (const d of allHistory) {
+    if (new Date(d.due_ts * 1000).toDateString() === today && counts[d.status] !== undefined) {
+      counts[d.status] += 1;
+    }
   }
   setText("#summary-today", `${counts.taken} taken`);
   setText("#summary-today-sub", `${counts.missed} missed · ${counts.failed} failed`);
 
-  const rows = $("#history-rows");
-  rows.replaceChildren();
-  if (history.length === 0) rows.append(el("tr", {}, el("td", { colspan: 4 }, "No finished doses yet")));
-  for (const dose of history.slice(0, 40)) {
-    rows.append(
-      el(
-        "tr",
-        {},
-        el("td", {}, formatTime(dose.due_ts)),
-        el("td", {}, el("strong", {}, dose.medication), el("span", { class: "muted" }, ` · slot ${dose.slot}`)),
-        el("td", {}, el("span", { class: `pill status-${dose.status}` }, dose.status)),
-        el("td", {}, reasonText(dose.reason) || "—"),
-      ),
-    );
-  }
+  const totalAll = allHistory.length;
+  const takenAll = allHistory.filter((d) => d.status === "taken").length;
+  const missedAll = allHistory.filter((d) => d.status === "missed").length;
+  const failedAll = allHistory.filter((d) => d.status === "failed").length;
+  setText("#adh-rate", totalAll ? `${Math.round((takenAll / totalAll) * 100)}%` : "—");
+  setText("#adh-total", `${totalAll} total`);
+  setText("#adh-taken", String(takenAll));
+  setText("#adh-missed", String(missedAll));
+  setText("#adh-failed", String(failedAll));
 
+  renderUpcomingList();
+  renderHistoryTable();
+  if (lastSnapshot) renderPatient(lastSnapshot);
+}
+
+function renderUpcomingList() {
   const list = $("#upcoming-list");
+  if (!list) return;
   list.replaceChildren();
-  if (upcoming.length === 0) list.append(el("li", { class: "empty" }, "Nothing queued"));
-  for (const dose of upcoming) {
-    const label = dose.status === "active" ? "In progress" : dose.due_ts <= (simNow ?? Date.now() / 1000) ? "Due, queued" : "Scheduled";
+  if (allUpcoming.length === 0) {
+    list.append(el("li", { class: "empty" }, "No upcoming doses queued."));
+    return;
+  }
+  for (const d of allUpcoming) {
     list.append(
       el(
         "li",
         {},
-        el("span", { class: "upcoming-time" }, formatTime(dose.due_ts, false)),
-        el("strong", {}, dose.medication),
-        el("span", { class: `pill ${dose.status === "active" ? "pill-accent" : "pill-off"}` }, label),
-      ),
+        el("span", { class: "upcoming-time" }, formatTime(d.due_ts, false)),
+        el("strong", {}, d.medication),
+        el("span", { class: "muted" }, `Slot ${d.slot}`)
+      )
     );
   }
 }
 
-async function updateEvents() {
-  const log = $("#event-log");
-  if (!log) return;
-  const events = await api("/events");
-  log.replaceChildren();
-  for (const event of events) {
-    let detail = {};
-    try {
-      detail = JSON.parse(event.detail);
-    } catch {
-      /* ignore malformed detail */
+function renderHistoryTable() {
+  const rows = $("#history-rows");
+  if (!rows) return;
+  rows.replaceChildren();
+
+  const filtered = allHistory.filter((d) => {
+    if (historyStatusFilter !== "all" && d.status !== historyStatusFilter) return false;
+    if (historySearchTerm && !d.medication.toLowerCase().includes(historySearchTerm)) return false;
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    rows.append(el("tr", {}, el("td", { colspan: 5 }, "No matching dose records.")));
+    return;
+  }
+
+  for (const d of filtered.slice(0, 50)) {
+    rows.append(
+      el(
+        "tr",
+        {},
+        el("td", {}, formatTime(d.due_ts)),
+        el("td", {}, el("strong", {}, d.medication)),
+        el("td", {}, `Slot ${d.slot}`),
+        el("td", {}, el("span", { class: `pill status-${d.status}` }, d.status)),
+        el("td", {}, reasonText(d.reason) || "—")
+      )
+    );
+  }
+}
+
+function initHistoryFilters() {
+  $$(".filter-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$(".filter-pill").forEach((b) => b.classList.remove("is-active"));
+      btn.classList.add("is-active");
+      historyStatusFilter = btn.dataset.statusFilter || "all";
+      renderHistoryTable();
+    });
+  });
+  $("#history-search")?.addEventListener("input", (e) => {
+    historySearchTerm = e.target.value.trim().toLowerCase();
+    renderHistoryTable();
+  });
+}
+
+// ----------------------------------------------------------- notifications
+
+function ingestNotifications(items) {
+  for (const n of items) {
+    known.set(n.id, n);
+  }
+  renderNotifications();
+}
+
+function renderNotifications() {
+  const list = $("#notification-list");
+  const badge = $("#bell-badge");
+  const all = [...known.values()].sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  const unacked = all.filter((n) => !n.acked);
+
+  if (badge) {
+    badge.hidden = unacked.length === 0;
+    badge.textContent = String(unacked.length);
+    const hasCrit = unacked.some((n) => n.level === "critical");
+    badge.dataset.level = hasCrit ? "critical" : unacked.length ? "warning" : "";
+  }
+
+  setText("#summary-alerts", unacked.length ? `${unacked.length} active` : "Clear");
+
+  const banner = $("#escalation-banner");
+  const latestCrit = unacked[0];
+  if (banner) {
+    banner.hidden = !latestCrit;
+    if (latestCrit) {
+      banner.dataset.level = latestCrit.level || "critical";
+      setText("#escalation-banner-msg", latestCrit.message);
+      $("#escalation-banner-ack").onclick = () => ackNotification(latestCrit.id);
     }
-    const text = detail.message ?? detail.event ?? detail.result ?? detail.reason ?? detail.action ?? detail.medication ?? "";
-    log.append(
+  }
+
+  if (!list) return;
+  list.replaceChildren();
+  if (all.length === 0) {
+    list.append(el("li", { class: "empty" }, "No alerts yet."));
+    return;
+  }
+  for (const n of all.slice(0, 30)) {
+    list.append(
       el(
         "li",
-        {},
-        el("span", { class: "log-time" }, formatTime(event.ts)),
-        el("span", { class: "log-kind" }, event.kind.replaceAll("_", " ")),
-        el("span", { class: "log-text" }, String(text)),
-      ),
+        { class: `notification level-${n.level || "info"} ${n.acked ? "" : "unread"}` },
+        el("span", { class: "level-badge" }, n.level || "alert"),
+        el("span", { class: "notification-time" }, formatTime(n.ts)),
+        el("p", { class: "notification-message" }, n.message),
+        n.acked
+          ? el("span", { class: "acked" }, "Acknowledged")
+          : el(
+              "button",
+              { type: "button", class: "btn btn-secondary btn-tiny", onclick: () => ackNotification(n.id) },
+              "Acknowledge"
+            )
+      )
     );
   }
 }
-const refreshEvents = throttle(() => updateEvents().catch(console.error), 1500);
-const refreshDoses = throttle(() => loadDoses().catch(console.error), 500);
 
-// -------------------------------------------------------- live connection
+async function ackNotification(id) {
+  await api(`/notifications/${encodeURIComponent(id)}/ack`, { method: "POST" });
+  const item = known.get(id);
+  if (item) known.set(id, { ...item, acked: true });
+  renderNotifications();
+}
+
+function initNotificationPopup() {
+  const bell = $("#notif-bell");
+  const panel = $("#notif-panel");
+  if (!bell || !panel) return;
+  const toggle = (open) => {
+    const show = open ?? panel.hidden;
+    panel.hidden = !show;
+    bell.setAttribute("aria-expanded", String(show));
+  };
+  bell.addEventListener("click", () => toggle());
+  $("#notif-close")?.addEventListener("click", () => toggle(false));
+  $("#summary-open-notifs")?.addEventListener("click", () => toggle(true));
+  $("#escalation-banner-open")?.addEventListener("click", () => toggle(true));
+  $("#ack-all")?.addEventListener("click", async () => {
+    for (const [id, n] of known) {
+      if (!n.acked) await ackNotification(id);
+    }
+  });
+}
+
+// -------------------------------------------------------- SSE & controls
+
+function setConnection(mode, label) {
+  const box = $("#conn-status");
+  if (box) box.dataset.mode = mode;
+  setText("#conn-text", label);
+}
 
 let pollTimer = null;
-let slowTimer = null;
-
-function setConnection(mode, text) {
-  const node = $("#conn-status");
-  node.dataset.mode = mode;
-  setText(node.querySelector(".conn-text"), text);
-}
-
-async function pollState() {
-  try {
-    renderState(await api("/state"));
-    refreshEvents();
-  } catch (error) {
-    setConnection("offline", "Disconnected, retrying");
-    console.error(error);
-  }
-}
-
-async function refreshLists() {
-  try {
-    await Promise.all([loadNotifications(), loadSchedules(), loadDoses(), updateEvents()]);
-  } catch (error) {
-    console.error(error);
-  }
-}
-
 function startPolling() {
-  if (pollTimer) return;
   setConnection("polling", "Polling");
-  pollState();
-  pollTimer = setInterval(pollState, 1000);
-  slowTimer = setInterval(refreshLists, 3000);
+  if (pollTimer) return;
+  pollTimer = setInterval(async () => {
+    try {
+      const snap = await api("/state");
+      renderState(snap);
+    } catch {
+      setConnection("offline", "Offline");
+    }
+  }, 2500);
 }
 
 function stopPolling() {
-  clearInterval(pollTimer);
-  clearInterval(slowTimer);
-  pollTimer = null;
-  slowTimer = null;
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
 }
 
 function connectStream() {
@@ -887,107 +858,71 @@ function connectStream() {
   source.addEventListener("open", () => {
     stopPolling();
     setConnection("live", "Live");
-    refreshLists();
   });
-  // EventSource reconnects by itself; poll meanwhile so the page stays current.
   source.addEventListener("error", () => startPolling());
-  source.addEventListener("state", (event) => {
-    renderState(JSON.parse(event.data));
-    refreshEvents();
-  });
-  source.addEventListener("notification", (event) => ingestNotifications([JSON.parse(event.data)]));
-  source.addEventListener("ack", (event) => {
-    const { id } = JSON.parse(event.data);
-    const notification = known.get(id);
-    if (notification) known.set(id, { ...notification, acked: true });
-    removeToast(id);
-    renderNotifications();
-  });
-  source.addEventListener("schedules", () => loadSchedules().catch(console.error));
-  source.addEventListener("doses", refreshDoses);
+  source.addEventListener("state", (e) => renderState(JSON.parse(e.data)));
+  source.addEventListener("notification", (e) => ingestNotifications([JSON.parse(e.data)]));
+  source.addEventListener("schedules", () => loadSchedules());
+  source.addEventListener("doses", () => loadDoses());
 }
 
-// ----------------------------------------------------------------- controls
-
 function initControls() {
-  $$(".js-trigger").forEach((button) => {
-    button.addEventListener("click", async () => {
-      button.disabled = true;
+  $$(".js-trigger").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
       try {
         await api("/trigger", { method: "POST" });
-        $$(".js-trigger-status").forEach((node) => setText(node, "Dose sent. Watch it move through the steps."));
-      } catch (error) {
-        $$(".js-trigger-status").forEach((node) => setText(node, "Could not trigger a dose."));
-        console.error(error);
+        $$(".js-trigger-status").forEach((n) => setText(n, "Test dose triggered."));
       } finally {
-        setTimeout(() => {
-          button.disabled = false;
-        }, 1500);
+        setTimeout(() => (btn.disabled = false), 1500);
       }
     });
   });
 
-  $$(".js-sim").forEach((button) => {
-    button.addEventListener("click", async () => {
-      const { device, action, value } = button.dataset;
-      const options = { method: "POST" };
-      if (value !== undefined) {
-        options.headers = { "Content-Type": "application/json" };
-        options.body = JSON.stringify({ value: Number(value) });
-      }
-      try {
-        await api(`/sim/${device}/${action}`, options);
-        $$(".js-sim-status").forEach((node) => setText(node, `Sent: ${button.textContent.trim()}`));
-      } catch (error) {
-        $$(".js-sim-status").forEach((node) => setText(node, "Could not reach the simulator."));
-        console.error(error);
-      }
+  $$(".js-sim").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const { device, action } = btn.dataset;
+      await api(`/sim/${device}/${action}`, { method: "POST" });
+      $$(".js-sim-status").forEach((n) => setText(n, `Sent: ${btn.textContent.trim()}`));
     });
   });
 
-  $("#confirm-button")?.addEventListener("click", async () => {
-    try {
-      await api("/confirm", { method: "POST" });
-      patientConfirmedAt = Date.now();
-      if (lastSnapshot) renderPatient(lastSnapshot);
-    } catch (error) {
-      console.error("Could not confirm the dose", error);
-    }
+  $("#patient-confirm")?.addEventListener("click", async () => {
+    await api("/confirm", { method: "POST" });
+    patientConfirmedAt = Date.now();
+    if (lastSnapshot) renderPatient(lastSnapshot);
   });
-
-  $("#mark-read")?.addEventListener("click", markAllRead);
 
   const alertsToggle = $("#alerts-toggle");
   if (alertsToggle) {
     alertsToggle.checked = prefs.alerts;
-    alertsToggle.addEventListener("change", async () => {
+    alertsToggle.addEventListener("change", () => {
       prefs.alerts = alertsToggle.checked;
       savePrefs();
-      if (!prefs.alerts) return;
-      beep(1); // also unlocks audio after this user gesture
-      if ("Notification" in window && Notification.permission === "default") {
-        try {
-          await Notification.requestPermission();
-        } catch (error) {
-          console.error(error);
-        }
-      }
     });
   }
 }
 
 (async function start() {
   initTabs();
+  initSingleProfileForm();
   initScheduleForm();
+  initHistoryFilters();
   initControls();
   initNotificationPopup();
+
+  await Promise.all([loadPatientProfile(), loadSchedules(), loadDoses()]);
   try {
-    await loadNotifications();
-  } catch (error) {
-    console.error(error);
-    notificationsReady = true;
+    const notifs = await api("/notifications");
+    ingestNotifications(notifs);
+  } catch {
+    /* ignore */
   }
-  await refreshLists();
-  await pollState();
+  try {
+    const snap = await api("/state");
+    renderState(snap);
+  } catch {
+    /* ignore */
+  }
   connectStream();
 })();

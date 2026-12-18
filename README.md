@@ -6,13 +6,13 @@ The dispenser and robot are **SIMULATED**; nothing was tested on real hardware.
 ## Install and run
 Requires Python 3.10+.
 Install: `python3 -m venv .venv` then `.venv/bin/pip install -r requirements.txt` (Windows: `py -3.10 -m venv .venv`, then `.venv\Scripts\pip`).
-Run: `.venv/bin/python backend/main.py --dashboard --speed 5` (Windows: `.venv\Scripts\python backend\main.py --dashboard --speed 5`).
+Run: `.venv/bin/python backend/main.py --dashboard` (Windows: `.venv\Scripts\python backend\main.py --dashboard`).
 Open http://localhost:5000.
 
 Add a daily schedule at startup with `--add-schedule 08:00:Aspirin:1`. This is idempotent: running it again does not create a duplicate row.
 
-Scenario 1: on the Caregiver or Robot page click **Send a test dose** / **Trigger dose now**, then on the Patient page press **I took my medicine** when prompted.
-Scenario 2: trigger a dose and do nothing. Reminders repeat, then a critical caregiver notification appears and repeats until it is acknowledged.
+Scenario 1: on the Caregiver page's **Schedules** tab add a schedule a minute or two from now. When it is due the dose is loaded and delivered automatically; on the Patient page press **I took my medicine** when prompted.
+Scenario 2: let a scheduled dose arrive and do nothing. Reminders repeat, then a critical caregiver notification appears and repeats until it is acknowledged.
 Scenario 3: on the Robot page use the simulation buttons (open tray lid, emergency stop, lose the line, low battery, cut a heartbeat) to see each failure path.
 
 ### Run modes
@@ -36,7 +36,7 @@ Open http://localhost:5000 and pick a view from the top navigation. Each page ca
 
 On the caregiver page, notifications live behind the bell icon in the navbar. Its badge shows the unread count and turns red when a critical alert is waiting. Clicking the bell opens a popup with the full list, **Acknowledge** buttons and **Mark all read**. Escape, the × button or a click outside closes it, and closing it marks the info notifications as read. Warnings and critical alerts stay counted until they are acknowledged.
 
-Notification toasts, sound and desktop alerts appear only on the caregiver page. Clicking a desktop alert opens the popup. On the other pages, the Caregiver link in the navigation shows a badge with the number of alerts waiting for acknowledgement.
+Notification toasts, sound and desktop alerts appear only on the caregiver page. Every notification has a sound (on by default, **Sound and alarm** toggle): a soft chime for info, three beeps for a warning, and for a critical alert a looping siren that keeps sounding, with the critical toast flashing, until the alert is acknowledged on any device. **Silence alarm** quiets it until the alert repeats or a new critical arrives. Browsers block audio until the page has been clicked once, so if an alarm cannot play a red bar asks the caregiver to click to turn the sound on. **Desktop alerts** (OS notifications) are a separate toggle. Clicking a desktop alert opens the popup. On the other pages, the Caregiver link in the navigation shows a badge with the number of alerts waiting for acknowledgement.
 
 ## Caregiver dashboard
 - **Schedules**: add, edit, delete and enable/disable schedules (medication, slot, HH:MM time, optional days of the week). Changes apply immediately without a restart.
@@ -52,7 +52,7 @@ Notification toasts, sound and desktop alerts appear only on the caregiver page.
 
 ## Behaviour
 - Pending doses older than `Config.missed_grace` (15 minutes) are marked `missed` and raise a critical notification instead of being delivered late. At startup, schedule times already older than the grace window are not generated.
-- Doses are generated on the first tick, again at midnight, and rebuilt after every schedule change. A rebuild only replaces that schedule's *future pending* doses; active, due and finished doses are never touched.
+- Doses are generated on the first tick, again at midnight, and rebuilt after every schedule change. A rebuild replaces every not-yet-started dose of that schedule, including one already due and waiting for the robot, so a new time, medication or slot, a pause or a delete takes effect at once. A dose being loaded or delivered, a finished dose, and anything older than the 15-minute grace window are never touched. A time up to 15 minutes in the past still produces today's dose, but if today's dose of that schedule was already taken or is underway, no second dose is created.
 - The patient's confirmation window (`confirm_timeout`) starts when the robot **arrives**, not when it leaves.
 - A dose that becomes due while the robot is busy is queued until the robot is free. `robot_unavailable` is only reported when the robot is offline or its battery is too low.
 
@@ -67,7 +67,7 @@ Notification toasts, sound and desktop alerts appear only on the caregiver page.
 | GET | `/doses` | `?status=taken,missed,failed&limit=50&order=desc`; includes `reason` |
 | GET | `/notifications` | Last 50, with `acked` |
 | POST | `/notifications/<id>/ack` | Acknowledge a notification |
-| POST | `/trigger`, `/confirm` | Demo controls |
+| POST | `/confirm` | Patient confirmation (stands in for the robot's button) |
 
 Invalid input returns `400` with `{"errors": {field: message}}`, and an unknown id returns `404`. Flask never writes the database. Writes go to the main loop through `control_queue` (a single DB writer), which then publishes `mediagent/schedule/changed` on the bus.
 

@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import sqlite3
 import tempfile
@@ -17,7 +19,7 @@ from backend.agents import (
 )
 from backend.config import Config
 from backend.core import Broadcaster
-from backend.main import parse_schedule
+from backend.main import parse_args, parse_schedule
 from backend.runtime import Runtime
 from backend.validation import ValidationError, validate_schedule
 from dashboard.app import create_app
@@ -223,6 +225,30 @@ class AgentFixTests(RuntimeTestCase):
         self.assertEqual(self.status(connection, second), "taken")
         self.assertFalse(any("robot_unavailable" in a["message"] for a in self.alerts))
 
+    def test_dose_left_active_by_a_stopped_run_is_recovered_at_startup(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        path = Path(temporary.name) / "test.db"
+        seed = db.init_db(path)
+        schedule_id = db.add_schedule(seed, "Concor", 1, "20:30")
+        future = seed.execute(
+            "INSERT INTO doses (schedule_id, medication, slot, due_ts, status) VALUES (?, 'Concor', 1, ?, 'active')",
+            (schedule_id, local_ts(TODAY, 20, 30)),
+        ).lastrowid
+        past = seed.execute(
+            "INSERT INTO doses (schedule_id, medication, slot, due_ts, status) VALUES (NULL, 'Old', 2, ?, 'active')",
+            (NOON - 600,),
+        ).lastrowid
+        seed.commit()
+        seed.close()
+        runtime, connection = self.make_runtime(db_path=path)
+        self.advance(runtime, 1)
+        # Not due yet (left behind by a fast-clock run): delivered on time after all.
+        self.assertEqual(self.status(connection, future), "pending")
+        # Interrupted mid-delivery: failed, and the caregiver is warned.
+        self.assertEqual(self.status(connection, past), "failed")
+        self.assertTrue(any(a.get("reason") == "interrupted" for a in self.alerts))
+
     def test_stale_pending_doses_become_missed_at_startup(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -288,6 +314,14 @@ class AgentFixTests(RuntimeTestCase):
         self.assertFalse(second[1])
         self.assertEqual(first[0], second[0])
         self.assertEqual(connection.execute("SELECT COUNT(*) FROM schedules").fetchone()[0], 1)
+
+    def test_dashboard_runs_on_real_time_by_default(self):
+        # Schedules are wall-clock times; a faster clock would fire them early.
+        self.assertEqual(parse_args(["--dashboard"]).speed, 1)
+        self.assertEqual(parse_args([]).speed, 1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(parse_args(["--dashboard", "--speed", "5"]).speed, 1)  # ignored
+        self.assertEqual(parse_args(["--speed", "5"]).speed, 5)  # still allowed without the dashboard
 
     def test_migration_adds_enabled_and_days_columns(self):
         temporary = tempfile.TemporaryDirectory()
@@ -365,8 +399,27 @@ class ScheduleCommandTests(RuntimeTestCase):
         bad = self.command(runtime, type="schedule_create", data={"medication": "", "slot": 1, "time_hhmm": "8"})
         self.assertEqual(bad["status"], 400)
 
+    def test_upcoming_scheduled_dose_starts_without_trigger(self):
+        runtime, connection = self.make_runtime()
+        runtime.step(self.clock.now())
+        result = self.command(
+            runtime,
+            type="schedule_create",
+            data={"medication": "Concor", "slot": 1, "time_hhmm": "12:02", "days": [], "enabled": True},
+        )
+        dose = connection.execute(
+            "SELECT * FROM doses WHERE schedule_id = ?", (result["schedule"]["id"],)
+        ).fetchone()
+        self.assertEqual(dose["due_ts"], local_ts(TODAY, 12, 2))
+        self.advance(runtime, 100)  # still before 12:02: nothing happens yet
+        self.assertEqual(self.status(connection, dose["id"]), "pending")
+        started = self.advance(runtime, 60, lambda: self.status(connection, dose["id"]) == "active")
+        self.assertTrue(started)
+        self.assertGreaterEqual(self.clock.now(), local_ts(TODAY, 12, 2))
+
     def test_rebuild_never_touches_active_or_past_doses(self):
         runtime, connection = self.make_runtime()
+        runtime.step(self.clock.now())  # startup done (it recovers orphaned 'active' doses)
         now = self.clock.now()
         schedule_id = db.add_schedule(connection, "Aspirin", 1, "18:00")
         active = connection.execute(
@@ -390,7 +443,103 @@ class ScheduleCommandTests(RuntimeTestCase):
         new = connection.execute(
             "SELECT * FROM doses WHERE schedule_id = ? AND status = 'pending'", (schedule_id,)
         ).fetchall()
-        self.assertEqual([d["medication"] for d in new], ["Paracetamol"])
+        # Today's dose of this schedule is already underway: no second dose today.
+        self.assertEqual(new, [])
+
+    # --- the running system adapts to schedule edits -------------------------
+
+    def busy_with_other_dose(self, runtime, connection):
+        """Start a one-off delivery so scheduled doses queue behind it."""
+        other = db.create_dose_now(connection, "Other", 2, self.clock.now() - 1)
+        self.assertTrue(self.advance(runtime, 30, lambda: self.status(connection, other) == "active"))
+        return other
+
+    def pending(self, connection, schedule_id):
+        return connection.execute(
+            "SELECT medication, slot, due_ts FROM doses WHERE schedule_id = ? AND status = 'pending'",
+            (schedule_id,),
+        ).fetchall()
+
+    def create(self, runtime, time_hhmm, medication="Concor", slot=1):
+        result = self.command(
+            runtime, type="schedule_create",
+            data={"medication": medication, "slot": slot, "time_hhmm": time_hhmm},
+        )
+        self.assertEqual(result["status"], 201, result)
+        return result["schedule"]["id"]
+
+    def test_edit_applies_to_dose_already_due_and_queued(self):
+        runtime, connection = self.make_runtime(default_config(delivery_timeout=500), travel_time=60)
+        self.busy_with_other_dose(runtime, connection)
+        schedule_id = self.create(runtime, "12:00")  # due now, waits for the robot
+        self.assertEqual(len(self.pending(connection, schedule_id)), 1)
+        self.command(runtime, type="schedule_update", id=schedule_id, data={"medication": "Bisoprolol", "slot": 3})
+        self.assertEqual(
+            [(d["medication"], d["slot"]) for d in self.pending(connection, schedule_id)], [("Bisoprolol", 3)]
+        )
+        self.command(runtime, type="schedule_update", id=schedule_id, data={"time_hhmm": "18:00"})
+        self.assertEqual([d["due_ts"] for d in self.pending(connection, schedule_id)], [local_ts(TODAY, 18)])
+
+    def test_pause_or_delete_cancels_queued_dose(self):
+        runtime, connection = self.make_runtime(default_config(delivery_timeout=500), travel_time=60)
+        runtime.step(self.clock.now())
+        paused = self.create(runtime, "12:01", "Paused med")
+        deleted = self.create(runtime, "12:01", "Deleted med", slot=2)
+        self.busy_with_other_dose(runtime, connection)
+        self.advance(runtime, 70)  # 12:01 passes while the robot is still out
+        self.assertEqual(len(db.get_due_doses(connection, self.clock.now())), 2)
+        self.command(runtime, type="schedule_update", id=paused, data={"enabled": False})
+        self.command(runtime, type="schedule_delete", id=deleted)
+        self.assertEqual(self.pending(connection, paused), [])
+        self.assertEqual(self.pending(connection, deleted), [])
+        self.advance(runtime, 200)
+        meds = {row["medication"] for row in connection.execute("SELECT medication FROM doses")}
+        self.assertNotIn("Paused med", meds)
+        self.assertNotIn("Deleted med", meds)
+
+    def test_schedule_added_for_current_minute_is_delivered(self):
+        runtime, connection = self.make_runtime(start=local_ts(TODAY, 12, 0, 40))
+        runtime.step(self.clock.now())
+        schedule_id = self.create(runtime, "12:00")
+        rows = connection.execute("SELECT id FROM doses WHERE schedule_id = ?", (schedule_id,)).fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(self.advance(runtime, 30, lambda: self.status(connection, rows[0]["id"]) == "active"))
+
+    def test_moving_time_after_dose_taken_does_not_double_dose(self):
+        runtime, connection = self.make_runtime(confirm_prob=1)
+        runtime.step(self.clock.now())
+        schedule_id = self.create(runtime, "12:00")
+        dose_id = connection.execute("SELECT id FROM doses WHERE schedule_id = ?", (schedule_id,)).fetchone()["id"]
+        self.assertTrue(self.advance(runtime, 120, lambda: self.status(connection, dose_id) == "taken"))
+        self.command(runtime, type="schedule_update", id=schedule_id, data={"time_hhmm": "18:00"})
+        self.assertEqual(self.pending(connection, schedule_id), [])
+
+    def test_moving_time_while_robot_idle_reschedules(self):
+        runtime, connection = self.make_runtime()
+        runtime.step(self.clock.now())
+        schedule_id = self.create(runtime, "15:00")
+        self.command(runtime, type="schedule_update", id=schedule_id, data={"time_hhmm": "12:01"})
+        self.assertEqual([d["due_ts"] for d in self.pending(connection, schedule_id)], [local_ts(TODAY, 12, 1)])
+        self.assertTrue(self.advance(
+            runtime, 90,
+            lambda: connection.execute(
+                "SELECT status FROM doses WHERE schedule_id = ?", (schedule_id,)
+            ).fetchone()["status"] == "active",
+        ))
+
+    def test_dashboard_drops_due_card_when_dose_edited_away(self):
+        runtime, connection = self.make_runtime(default_config(max_start_delay=300))
+        runtime.step(self.clock.now())
+        schedule_id = self.create(runtime, "12:01")
+        # Battery below the minimum: the due dose waits and the card shows "due".
+        self.command(runtime, type="sim", device="robot", action="set_battery", value=20)
+        self.advance(runtime, 70)
+        cycle = runtime.snapshot["cycle"]
+        self.assertIsNotNone(cycle)
+        self.assertEqual(cycle["stage"], "due")
+        self.command(runtime, type="schedule_delete", id=schedule_id)
+        self.advance(runtime, 2)
+        self.assertIsNone(runtime.snapshot["cycle"])
 
     def test_acknowledge_notification(self):
         runtime, connection = self.make_runtime(load_fail_prob=1)
@@ -504,7 +653,9 @@ class DashboardApiTests(RuntimeTestCase):
         self.assertEqual(self.client.put("/schedules/1", json={"slot": 2}).status_code, 404)
 
     def test_doses_history_ack_and_state(self):
-        self.assertEqual(self.client.post("/trigger").status_code, 200)
+        response = self.client.post("/schedules", json={"medication": "Aspirin", "slot": 1, "time_hhmm": "12:02"})
+        self.assertEqual(response.status_code, 201, response.get_json())
+        self.assertEqual(self.client.post("/trigger").status_code, 404)  # doses come from schedules only
         deadline = time.monotonic() + 10
         history = []
         while time.monotonic() < deadline:

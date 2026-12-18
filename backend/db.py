@@ -210,20 +210,29 @@ def generate_today(
 
 
 def rebuild_schedule_doses(
-    connection, schedule_id: int, now: float, protect_ids=()
+    connection, schedule_id: int, now: float, protect_ids=(), grace: float = 0
 ) -> dict:
-    """Replace the *future pending* doses of one schedule.
+    """Make one schedule's not-yet-started doses match the schedule again.
 
-    Doses that are active, finished, already due, or listed in
-    ``protect_ids`` are never touched.
+    Every *pending* dose of the schedule that is still deliverable (due less
+    than ``grace`` seconds ago, or in the future) is removed, including one
+    already due and queued behind another delivery, so a new time,
+    medication or slot, a pause or a delete applies at once. Doses that are
+    active, finished, older than the grace window, or listed in
+    ``protect_ids`` (being loaded or delivered) are never touched.
+
+    Today's dose is then recreated from the current schedule if its time is
+    not older than the grace window, unless today's dose of this schedule was
+    already taken or is underway: moving the time must never double-dose.
     """
+    cutoff = now - grace
     protect = [int(dose_id) for dose_id in protect_ids if dose_id is not None]
     placeholders = ",".join("?" for _ in protect)
     extra = f" AND id NOT IN ({placeholders})" if protect else ""
     cursor = connection.execute(
         "DELETE FROM doses WHERE schedule_id = ? AND status = 'pending' "
         f"AND due_ts > ?{extra}",
-        (schedule_id, now, *protect),
+        (schedule_id, cutoff, *protect),
     )
     removed = cursor.rowcount
     created = 0
@@ -231,12 +240,27 @@ def rebuild_schedule_doses(
     if schedule is not None:
         # Only today's doses exist; later days are generated at midnight.
         today = datetime.fromtimestamp(now).date()
-        if _runs_on(schedule, today):
-            due_ts = _due_ts(schedule, today)
-            if due_ts > now:
-                created += _insert_dose(connection, schedule, due_ts)
+        due_ts = _due_ts(schedule, today) if _runs_on(schedule, today) else None
+        if due_ts is not None and due_ts > cutoff and not _handled_today(
+            connection, schedule_id, today, protect
+        ):
+            created += _insert_dose(connection, schedule, due_ts)
     connection.commit()
     return {"removed": removed, "created": created}
+
+
+def _handled_today(connection, schedule_id: int, day: date, protect_ids) -> bool:
+    """True if today's dose of this schedule was taken or is underway."""
+    start = datetime.combine(day, datetime.min.time()).timestamp()
+    end = datetime.combine(day, datetime.max.time()).timestamp()
+    placeholders = ",".join("?" for _ in protect_ids)
+    in_protect = f" OR id IN ({placeholders})" if protect_ids else ""
+    row = connection.execute(
+        "SELECT 1 FROM doses WHERE schedule_id = ? AND due_ts BETWEEN ? AND ? "
+        f"AND (status IN ('taken', 'active'){in_protect}) LIMIT 1",
+        (schedule_id, start, end, *protect_ids),
+    ).fetchone()
+    return row is not None
 
 
 def create_dose_now(

@@ -191,8 +191,10 @@ class Runtime:
         cycle = self.snapshot["cycle"]
         if due and (cycle is None or cycle["stage"] not in ACTIVE_STAGES):
             first = due[0]
-            if cycle is None or cycle["dose_id"] != first["id"]:
+            if cycle is None or cycle["dose_id"] != first["id"] or cycle["medication"] != first["medication"]:
                 changes["cycle"] = self._new_cycle(first["id"], first["medication"], "due", now)
+        elif not due and cycle is not None and cycle["stage"] == "due":
+            changes["cycle"] = None  # the waiting dose was edited away (paused, moved or deleted)
         self._replace(**changes)
 
     def _broadcast_state(self):
@@ -380,10 +382,6 @@ class Runtime:
                 command = self.control_queue.get_nowait()
             except queue.Empty:
                 return
-            if command == "trigger_dose":
-                db.create_dose_now(self.connection, "Aspirin 100mg", 1, now)
-                self.broadcaster.publish("doses", {})
-                continue
             if command == "confirm":
                 # The patient page's button stands in for the robot's button.
                 self.out.send(SIM_CONTROL, {"device": "robot", "action": "press_button"})
