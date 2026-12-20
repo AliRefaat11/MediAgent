@@ -38,11 +38,17 @@ DELIVERY_STARTED = PREFIX + "agents/delivery_started"  # Delivery -> Escalation,
 ARRIVED = PREFIX + "agents/arrived"                    # Delivery -> Reminder, Escalation
 DOSE_DONE = PREFIX + "agents/dose_done"                # Reminder/Escalation -> all
 FAILURE = PREFIX + "agents/failure"                    # Scheduling/Delivery -> Escalation, Delivery
+RESEND = PREFIX + "agents/resend"                      # Scheduling -> Escalation, recorder: a dose goes out again
 
 # Caregiver layer
 SCHEDULE_CHANGED = PREFIX + "schedule/changed"   # dashboard API (via main loop) -> Scheduling
 NOTIFY_CAREGIVER = PREFIX + "notify/caregiver"   # Escalation -> dashboard (SSE)
 CAREGIVER_ACK = PREFIX + "caregiver/ack"         # dashboard -> Escalation
+# The caregiver's answer to "the dose was not taken: resend it, or give it yourself?"
+CAREGIVER_DECISION = PREFIX + "caregiver/decision"   # dashboard -> Scheduling, Escalation
+
+# Patient layer: the patient's own confirmation (the slide on the patient page)
+PATIENT_CONFIRM = PREFIX + "patient/confirm"     # dashboard -> Reminder
 
 # Simulation only: dashboard buttons that act on the simulated hardware
 # (press the confirm button, open the tray lid, e-stop, cut the heartbeat).
@@ -71,6 +77,9 @@ TOPICS: dict[str, TopicSpec] = {
     SCHEDULE_CHANGED: TopicSpec(1),
     NOTIFY_CAREGIVER: TopicSpec(1),
     CAREGIVER_ACK: TopicSpec(1),
+    CAREGIVER_DECISION: TopicSpec(1),
+    RESEND: TopicSpec(1),
+    PATIENT_CONFIRM: TopicSpec(1),
     SIM_CONTROL: TopicSpec(1),
 }
 
@@ -102,7 +111,11 @@ DISPENSER_STATES = ("IDLE", "LOADING", "ERROR", "OFFLINE")
 CMD_DELIVER, CMD_RETURN, CMD_ALERT, CMD_STOP = "deliver", "return", "alert", "stop"
 # robot/event events
 EV_ARRIVED = "arrived"
-EV_CONFIRMED = "confirmed"        # carries "method": "button" | "lid"
+EV_CONFIRMED = "confirmed"        # carries "method": "button" | "lid" | "weight"
+# How a dose was confirmed. "app" (the patient's slide), "button" and "lid"
+# confirm at once. "weight" (the cup was lifted) is only a backup: the dose
+# counts as taken by weight if the confirmation deadline passes without one.
+CONFIRM_APP, CONFIRM_WEIGHT = "app", "weight"
 EV_OBSTACLE = "obstacle"
 EV_PATH_CLEAR = "path_clear"
 EV_LOST_LINE = "lost_line"
@@ -129,6 +142,14 @@ PAST_GRACE = "past_grace_window"
 
 # Notification levels
 INFO, WARNING, CRITICAL = "info", "warning", "critical"
+
+# A dose that failed or was missed: the notification carries "ask":
+# ASK_RESEND_OR_MANUAL and repeats until the caregiver answers on
+# caregiver/decision with "decision": "resend" (the car goes again) or
+# "manual" (the caregiver gives it). A manual dose is later marked "given".
+ASK_RESEND_OR_MANUAL = "resend_or_manual"
+DECISION_RESEND, DECISION_MANUAL, DECISION_GIVEN = "resend", "manual", "given"
+DECISIONS = (DECISION_RESEND, DECISION_MANUAL, DECISION_GIVEN)
 
 
 # ----------------------------------------------------------------- envelope

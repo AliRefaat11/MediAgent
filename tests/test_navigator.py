@@ -123,10 +123,13 @@ def test_full_delivery_through_the_navigator(make):
     assert [m["cmd"] for m in moves(h)][:3] == ["forward", "turn", "forward"]
     assert moves(h, "camera_tilt")
 
-    h.sim("press_button")   # the cup is emptied
+    h.sim("press_button")   # the cup is emptied: not yet a confirmation
+    assert not h.advance_until(lambda: h.messages(p.DOSE_DONE, dose_id=dose_id), sim_limit=10)
+    assert h.delivery_mode() == "AT_PATIENT"
+    h.runtime.control_queue.put("confirm")   # the patient's slide
     assert h.advance_until(lambda: h.delivery_mode() == "IDLE" and h.car.state == "IDLE")
     assert h.status(dose_id) == "taken"
-    assert h.messages(p.DOSE_DONE, dose_id=dose_id)[0]["method"] == c.CONFIRM_WEIGHT
+    assert h.messages(p.DOSE_DONE, dose_id=dose_id)[0]["method"] == p.CONFIRM_APP
     assert h.messages(c.NAVIGATOR_EVENT, event=c.NAV_DOCKED)
     assert abs(h.car.x) < 1e-6 and abs(h.car.y) < 1e-6
     for message in moves(h):
@@ -232,3 +235,169 @@ def test_without_navigator_nothing_changes(tmp_path):
         assert threading.active_count() >= 1
     finally:
         connection.close()
+
+
+class MappingPlan(SkeletonPlan):
+    """A skeleton plan whose mapping job runs until the test lets it finish."""
+
+    def __init__(self):
+        super().__init__()
+        self.release = threading.Event()
+
+    def map_home(self, robot):
+        robot.forward(0.5)
+        self.release.wait(10)
+        robot.forward(-0.5)
+        return {"event": c.NAV_MAPPED, "docked": True}
+
+
+def test_doses_wait_while_the_flat_is_mapped(make):
+    plan = MappingPlan()
+    h = make(plan=plan)
+    h.runtime.navigator.map_home()
+    dose = h.dose()
+    assert not h.advance_until(lambda: h.messages(p.DOSE_LOADED), sim_limit=6, wall_limit=3)
+    plan.release.set()
+    assert h.advance_until(lambda: h.messages(c.NAVIGATOR_EVENT, event=c.NAV_MAPPED))
+    assert h.advance_until(lambda: h.messages(p.DOSE_LOADED, dose_id=dose))
+
+
+def test_lifted_cup_counts_as_taken_only_when_the_patient_never_confirms(make):
+    h = make()
+    dose_id = h.dose()
+    assert h.advance_until(lambda: h.messages(p.ARRIVED, dose_id=dose_id))
+    h.sim("press_button")   # the cup is emptied, but no slide follows
+    assert h.advance_until(lambda: h.messages(p.DOSE_DONE, dose_id=dose_id), sim_limit=60)
+    done = h.messages(p.DOSE_DONE, dose_id=dose_id)
+    assert [(m["result"], m["method"]) for m in done] == [("taken", c.CONFIRM_WEIGHT)]
+    warnings = h.messages(p.NOTIFY_CAREGIVER, dose_id=dose_id, level=p.WARNING)
+    assert warnings and "did not confirm" in warnings[0]["message"]
+    assert h.advance_until(lambda: h.delivery_mode() == "IDLE")
+    assert h.status(dose_id) == "taken"
+
+
+def test_no_slide_and_no_lift_is_still_missed(make):
+    h = make()
+    dose_id = h.dose()
+    assert h.advance_until(lambda: h.messages(p.ARRIVED, dose_id=dose_id))
+    assert h.advance_until(lambda: h.messages(p.DOSE_DONE, dose_id=dose_id), sim_limit=60)
+    assert h.messages(p.DOSE_DONE, dose_id=dose_id)[0]["result"] == "missed"
+
+
+def test_reminders_ring_the_patient_page_again(make):
+    h = make()
+    dose_id = h.dose()
+    assert h.advance_until(lambda: h.messages(p.ARRIVED, dose_id=dose_id))
+    assert h.advance_until(lambda: h.runtime.snapshot["cycle"]["stage"] == "waiting")
+    first = h.runtime.snapshot["alert_seq"]
+    assert first >= 1 and h.runtime.snapshot["alert_on"]
+    assert h.advance_until(lambda: h.runtime.snapshot["alert_seq"] > first, sim_limit=10)
+    h.runtime.control_queue.put("confirm")
+    assert h.advance_until(lambda: not h.runtime.snapshot["alert_on"])
+    assert h.messages(p.PATIENT_CONFIRM)
+
+
+# ------------------------------------------- missed or failed: ask the caregiver
+
+
+def decide(h, dose_id, decision):
+    import queue as _queue
+
+    reply = _queue.Queue()
+    h.runtime.control_queue.put({"type": "decision", "dose_id": dose_id, "decision": decision, "reply": reply})
+    h.step()
+    return reply.get(timeout=2)
+
+
+def missed_dose(h):
+    dose_id = h.dose()
+    assert h.advance_until(lambda: h.messages(p.ARRIVED, dose_id=dose_id))
+    assert h.advance_until(lambda: h.messages(p.DOSE_DONE, dose_id=dose_id), sim_limit=60)
+    assert h.advance_until(lambda: h.delivery_mode() == "IDLE" and h.car.state in ("IDLE", "CHARGING"))
+    return dose_id
+
+
+def test_missed_dose_asks_the_caregiver_and_repeats_until_answered(make):
+    h = make()
+    dose_id = missed_dose(h)
+    asks = h.messages(p.NOTIFY_CAREGIVER, dose_id=dose_id, ask=p.ASK_RESEND_OR_MANUAL)
+    assert asks and asks[0]["level"] == p.CRITICAL and asks[0]["repeat"] == 0
+    saved = h.connection.execute("SELECT ask FROM notifications WHERE id = ?",
+                                 (asks[0]["notification_id"],)).fetchone()
+    assert saved["ask"] == p.ASK_RESEND_OR_MANUAL
+    assert h.advance_until(lambda: any(m["repeat"] >= 1 for m in h.messages(
+        p.NOTIFY_CAREGIVER, dose_id=dose_id, ask=p.ASK_RESEND_OR_MANUAL)), sim_limit=40)
+    assert decide(h, dose_id, p.DECISION_MANUAL)["ok"]
+    h.advance_until(lambda: False, sim_limit=2)
+    count = len(h.messages(p.NOTIFY_CAREGIVER, dose_id=dose_id, ask=p.ASK_RESEND_OR_MANUAL))
+    h.advance_until(lambda: False, sim_limit=45)
+    assert len(h.messages(p.NOTIFY_CAREGIVER, dose_id=dose_id, ask=p.ASK_RESEND_OR_MANUAL)) == count  # quiet now
+    assert h.connection.execute("SELECT acked FROM notifications WHERE id = ?",
+                                (asks[0]["notification_id"],)).fetchone()["acked"] == 1
+
+
+def test_resend_goes_again_with_the_pill_still_in_the_cup(make):
+    h = make()
+    dose_id = missed_dose(h)
+    loads = len(h.messages(p.DISPENSER_COMMAND, dose_id=dose_id))
+    assert decide(h, dose_id, p.DECISION_RESEND)["ok"]
+    assert h.advance_until(lambda: h.messages(p.RESEND, dose_id=dose_id))
+    resend = h.messages(p.RESEND, dose_id=dose_id)[0]
+    assert resend["pill_in_cup"] and not resend["new_pill"] and not resend["double_dose_risk"]
+    assert h.advance_until(lambda: len(h.messages(p.ARRIVED, dose_id=dose_id)) == 2)
+    assert len(h.messages(p.DISPENSER_COMMAND, dose_id=dose_id)) == loads   # no second pill
+    h.runtime.control_queue.put("confirm")
+    assert h.advance_until(lambda: h.status(dose_id) == "taken")
+    kinds = [r["kind"] for r in h.connection.execute(
+        "SELECT kind FROM events WHERE dose_id = ? ORDER BY id", (dose_id,))]
+    assert "decision" in kinds and "resend" in kinds
+    assert kinds.index("decision") < kinds.index("resend") < len(kinds) - 1 - kinds[::-1].index("dose_done")
+
+
+def test_resend_with_an_empty_cup_dispenses_again_and_flags_a_double_dose(make):
+    h = make()
+    dose_id = missed_dose(h)
+    scheduler = h.runtime.scheduler
+    scheduler.robot.last = {**(scheduler.robot.last or {}), "cup_g": 0.0}
+    scheduler.on_decision({"dose_id": dose_id, "decision": p.DECISION_RESEND})
+    h.step()
+    resend = h.messages(p.RESEND, dose_id=dose_id)[0]
+    assert resend["new_pill"] and resend["double_dose_risk"]
+    warn = h.messages(p.NOTIFY_CAREGIVER, dose_id=dose_id, reason="double_dose_risk")
+    assert warn and "may already have taken" in warn[0]["message"]
+    loads = len(h.messages(p.DISPENSER_COMMAND, dose_id=dose_id))
+    assert h.advance_until(lambda: len(h.messages(p.DISPENSER_COMMAND, dose_id=dose_id)) > loads)
+
+
+def test_manual_keeps_the_car_docked_and_can_be_marked_given(make):
+    h = make()
+    dose_id = missed_dose(h)
+    assert decide(h, dose_id, p.DECISION_GIVEN)["status"] == 409   # not left for the caregiver yet
+    assert decide(h, dose_id, p.DECISION_MANUAL)["ok"]
+    h.advance_until(lambda: False, sim_limit=10)
+    assert not h.messages(p.RESEND, dose_id=dose_id)
+    assert len(h.messages(p.DOSE_LOADED, dose_id=dose_id)) == 1      # the car did not go again
+    assert h.status(dose_id) == "missed"
+    row = [d for d in db.recent_doses(h.connection) if d["id"] == dose_id][0]
+    assert row["decision"] == p.DECISION_MANUAL
+    assert decide(h, dose_id, p.DECISION_GIVEN)["ok"]
+    h.step()
+    assert h.status(dose_id) == "taken"
+    row = [d for d in db.recent_doses(h.connection) if d["id"] == dose_id][0]
+    assert row["decision"] == p.DECISION_GIVEN
+    assert h.messages(p.NOTIFY_CAREGIVER, dose_id=dose_id, message="Test medicine given by the caregiver")
+
+
+def test_failed_delivery_also_asks(make):
+    h = make(plan=SkeletonPlan(found=False))
+    dose_id = h.dose()
+    assert h.advance_until(lambda: h.status(dose_id) == "failed")
+    assert h.advance_until(lambda: h.messages(p.NOTIFY_CAREGIVER, dose_id=dose_id, ask=p.ASK_RESEND_OR_MANUAL))
+
+
+def test_bad_decisions_are_refused(make):
+    h = make()
+    dose_id = h.dose()
+    assert decide(h, dose_id, "later")["status"] == 400
+    assert decide(h, 9999, p.DECISION_RESEND)["status"] == 404
+    assert decide(h, dose_id, p.DECISION_RESEND)["status"] == 409   # still pending

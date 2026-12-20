@@ -23,6 +23,12 @@ const REASON_LABEL = {
   lost_line: "Navigation path lost",
   low_battery: "Battery too low",
   offline: "Device offline",
+  no_patient_photo: "No usable photo of the patient's face: add one on the Patient Profile tab",
+  patient_not_found: "The car could not find the patient",
+  dock_failed: "The car could not get back onto the dock",
+  car_code_mismatch: "The car is running different software than expected",
+  motion_timeout: "The car stopped answering",
+  navigator_error: "Navigation error on the laptop",
 };
 
 const DAY_SHORT = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
@@ -381,12 +387,86 @@ function renderSlots(slots) {
   }
 }
 
+// ------------------------------------------------- alerts with sound
+// Sound is always on. Browsers only let a page play sound once it has been
+// touched or clicked, so the very first touch, click or key press anywhere on
+// the page unlocks it silently. A browser started with
+// --autoplay-policy=no-user-gesture-required (scripts/open-dashboard.ps1)
+// plays sound straight away, with no touch at all.
+const patientAlarm = {
+  ctx: null,
+  rungSeq: null,
+  pending: false,     // a ring that came before the sound was unlocked
+
+  unlocked() {
+    return this.ctx !== null && this.ctx.state === "running";
+  },
+
+  async unlock() {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!this.ctx) this.ctx = new Ctx();
+    if (this.ctx.state !== "running") {
+      try {
+        await this.ctx.resume();
+      } catch {
+        return;
+      }
+    }
+    if (this.unlocked() && this.pending) {
+      this.pending = false;
+      this.ring();          // play the alert that was missed while locked
+    }
+  },
+
+  ring() {
+    if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]);
+    if (!this.unlocked()) {
+      this.pending = true;
+      return;
+    }
+    // three rising chimes, twice
+    const start = this.ctx.currentTime + 0.05;
+    [0, 1].forEach((round) => {
+      [660, 880, 1100].forEach((freq, i) => {
+        const t = start + round * 1.2 + i * 0.3;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(0.5, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+        osc.connect(gain).connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.3);
+      });
+    });
+  },
+
+  // Try at once (works when the browser allows autoplay), then on every
+  // touch, click or key press until the sound is running.
+  init() {
+    this.unlock();
+    const again = () => {
+      this.unlock().then(() => {
+        if (this.unlocked()) {
+          ["pointerdown", "touchstart", "keydown"].forEach((e) => document.removeEventListener(e, again, true));
+        }
+      });
+    };
+    ["pointerdown", "touchstart", "keydown"].forEach((e) => document.addEventListener(e, again, true));
+  },
+};
+
 function renderPatient(snapshot) {
   const card = $("#patient-card");
   if (!card) return;
 
   const cycle = snapshot.cycle;
-  const waiting = snapshot.robot_state === "WAITING_CONFIRM";
+  // The old robot reports WAITING_CONFIRM itself; with the navigator the car
+  // only parks, and the cycle turns "waiting" when the reminder alert starts.
+  const waiting = snapshot.robot_state === "WAITING_CONFIRM" || cycle?.stage === "waiting";
   const recent = cycle && simNow != null && simNow - cycle.since < 120;
   const fresh = (c) => c.stage !== "complete" || recent;
   const medication = cycle?.medication ?? snapshot.active_dose?.medication ?? "";
@@ -424,6 +504,12 @@ function renderPatient(snapshot) {
   if (btn) {
     btn.hidden = mode !== "waiting";
     btn.disabled = !waiting || mode === "done";
+  }
+
+  // Ring when the medicine arrives and again with every reminder.
+  if (mode === "waiting" && snapshot.alert_on && snapshot.alert_seq !== patientAlarm.rungSeq) {
+    patientAlarm.rungSeq = snapshot.alert_seq;
+    patientAlarm.ring();
   }
 
   const nextDose = allUpcoming[0] || snapshot.next_dose;
@@ -711,10 +797,33 @@ function renderHistoryTable() {
         el("td", {}, el("strong", {}, d.medication)),
         el("td", {}, `Slot ${d.slot}`),
         el("td", {}, el("span", { class: `pill status-${d.status}` }, d.status)),
-        el("td", {}, reasonText(d.reason) || "—")
+        el("td", {}, historyNote(d))
       )
     );
   }
+}
+
+// The note column: the reason, and for a failed or missed dose what the
+// caregiver decided (or the buttons to decide).
+function historyNote(d) {
+  const reason = reasonText(d.reason);
+  if (d.status === "taken" && d.decision === "given") return "Given by the caregiver";
+  if (d.status !== "failed" && d.status !== "missed") return reason || "—";
+  const box = el("div", {}, reason || "—");
+  if (d.decision === "manual") {
+    box.append(
+      el("div", { class: "muted" }, "Left for you to give by hand. "),
+      el(
+        "button",
+        { type: "button", class: "btn btn-secondary btn-tiny", onclick: () => decideDose(null, "given", d.id) },
+        "Mark as given"
+      )
+    );
+  } else {
+    if (d.decision === "resend") box.append(el("div", { class: "muted" }, "Sent again with the car"));
+    box.append(el("div", {}, decisionButtons(d.id)));
+  }
+  return box;
 }
 
 function initHistoryFilters() {
@@ -756,14 +865,36 @@ function renderNotifications() {
 
   setText("#summary-alerts", unacked.length ? `${unacked.length} active` : "Clear");
 
+  // A dose that failed or was missed asks the caregiver what to do: that
+  // question comes first, rings, and rings again with every repeat.
+  const question = unacked.find((n) => n.ask === "resend_or_manual");
   const banner = $("#escalation-banner");
-  const latestCrit = unacked[0];
+  const latestCrit = question || unacked[0];
   if (banner) {
     banner.hidden = !latestCrit;
     if (latestCrit) {
       banner.dataset.level = latestCrit.level || "critical";
       setText("#escalation-banner-msg", latestCrit.message);
+      const asking = latestCrit === question;
+      const resend = $("#escalation-banner-resend");
+      const manual = $("#escalation-banner-manual");
+      if (resend) {
+        resend.hidden = !asking;
+        resend.onclick = () => decideDose(latestCrit, "resend");
+      }
+      if (manual) {
+        manual.hidden = !asking;
+        manual.onclick = () => decideDose(latestCrit, "manual");
+      }
+      $("#escalation-banner-ack").hidden = asking;
       $("#escalation-banner-ack").onclick = () => ackNotification(latestCrit.id);
+    }
+  }
+  if (question && $("#escalation-banner")) {
+    const key = `${question.id}:${question.repeat || 0}`;
+    if (key !== rungQuestion) {
+      rungQuestion = key;
+      patientAlarm.ring();
     }
   }
 
@@ -782,15 +913,53 @@ function renderNotifications() {
         el("span", { class: "notification-time" }, formatTime(n.ts)),
         el("p", { class: "notification-message" }, n.message),
         n.acked
-          ? el("span", { class: "acked" }, "Acknowledged")
-          : el(
-              "button",
-              { type: "button", class: "btn btn-secondary btn-tiny", onclick: () => ackNotification(n.id) },
-              "Acknowledge"
-            )
+          ? el("span", { class: "acked" }, n.ask ? "Answered" : "Acknowledged")
+          : n.ask === "resend_or_manual"
+            ? decisionButtons(n.dose_id, n)
+            : el(
+                "button",
+                { type: "button", class: "btn btn-secondary btn-tiny", onclick: () => ackNotification(n.id) },
+                "Acknowledge"
+              )
       )
     );
   }
+}
+
+let rungQuestion = null;
+
+function decisionButtons(doseId, notification = null) {
+  return el(
+    "span",
+    { class: "decision-actions" },
+    el(
+      "button",
+      { type: "button", class: "btn btn-crimson btn-tiny", onclick: () => decideDose(notification, "resend", doseId) },
+      "Resend the dose"
+    ),
+    el(
+      "button",
+      { type: "button", class: "btn btn-secondary btn-tiny", onclick: () => decideDose(notification, "manual", doseId) },
+      "I'll give it manually"
+    )
+  );
+}
+
+async function decideDose(notification, decision, doseId = notification?.dose_id) {
+  if (doseId == null) return;
+  if (decision === "given" && !window.confirm("Mark this dose as given by you?")) return;
+  try {
+    await api(`/doses/${doseId}/decision`, { method: "POST", json: { decision } });
+  } catch (err) {
+    window.alert(Object.values(err.errors || {}).join("\n") || "Could not save the answer.");
+    return;
+  }
+  // the answer also acknowledges the question
+  for (const [id, n] of known) {
+    if (n.dose_id === doseId && n.ask && !n.acked) known.set(id, { ...n, acked: true });
+  }
+  renderNotifications();
+  await loadDoses();
 }
 
 async function ackNotification(id) {
@@ -815,7 +984,7 @@ function initNotificationPopup() {
   $("#escalation-banner-open")?.addEventListener("click", () => toggle(true));
   $("#ack-all")?.addEventListener("click", async () => {
     for (const [id, n] of known) {
-      if (!n.acked) await ackNotification(id);
+      if (!n.acked && !n.ask) await ackNotification(id);   // questions need an answer, not an ack
     }
   });
 }
@@ -886,6 +1055,9 @@ function initControls() {
       $$(".js-sim-status").forEach((n) => setText(n, `Sent: ${btn.textContent.trim()}`));
     });
   });
+
+  // the patient and caregiver pages ring: sound is always on
+  if ($("#patient-card") || $("#escalation-banner")) patientAlarm.init();
 
   $("#patient-confirm")?.addEventListener("click", async () => {
     await api("/confirm", { method: "POST" });

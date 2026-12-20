@@ -107,8 +107,9 @@ STATE_FIELDS = ("state", "battery", "moving", "code")
 # Optional: cup_g, tilt_deg, odom {x, y, heading_deg}
 HEARTBEAT_S = 1.0
 # The navigator refuses to drive a car whose "code" differs from this.
-# It matches the Webots car today; the firmware sets its own when written.
-EXPECTED_CAR_CODE = "2026-12-17b"
+# "2026-12-20b" is the Webots car on this contract (reads "action", answers
+# robot/alert); the firmware sets its own when written.
+EXPECTED_CAR_CODE = "2026-12-20b"
 
 # ------------------------------------------------------------ robot/alert
 
@@ -135,7 +136,9 @@ MOTION_TIMEOUT = "motion_timeout"       # the car did not answer a move in time
 NAVIGATOR_ERROR = "navigator_error"     # a bug or crash in the laptop navigation code
 DOCK_FAILED = "dock_failed"             # could not line up with the dock and reverse in
 CAR_CODE_MISMATCH = "car_code_mismatch"  # the car runs other code than the laptop expects
-FAILURE_REASONS = (PATIENT_NOT_FOUND, MOTION_TIMEOUT, NAVIGATOR_ERROR, DOCK_FAILED, CAR_CODE_MISMATCH)
+NO_PATIENT_PHOTO = "no_patient_photo"   # no usable face photo of the patient to search with
+FAILURE_REASONS = (PATIENT_NOT_FOUND, MOTION_TIMEOUT, NAVIGATOR_ERROR, DOCK_FAILED, CAR_CODE_MISMATCH,
+                   NO_PATIENT_PHOTO)
 
 # dispenser/status "error" values (gap G9). "jam" and "slot_empty" exist today.
 DISPENSER_JAM = "jam"

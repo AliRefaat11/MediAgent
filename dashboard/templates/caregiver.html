@@ -35,11 +35,12 @@
     </div>
   </div>
   <div class="escalation-banner-actions">
+    <button id="escalation-banner-resend" class="btn btn-crimson btn-small" type="button" hidden>Resend the dose</button>
+    <button id="escalation-banner-manual" class="btn btn-secondary btn-small" type="button" hidden>I'll give it manually</button>
     <button id="escalation-banner-ack" class="btn btn-crimson btn-small" type="button">Acknowledge</button>
     <button id="escalation-banner-open" class="btn btn-secondary btn-small" type="button">Alerts</button>
   </div>
 </section>
-
 <!-- 4 Side-by-Side KPI Statistics -->
 <ul class="summary" aria-label="Overview">
   <li class="card summary-card anim-rise" style="--i:1" id="summary-robot-card">
@@ -294,6 +295,7 @@
         </div>
       </div>
       <p class="muted">Upload multiple photos for the patient. The photo marked <strong>Main</strong> appears on the patient's screen.</p>
+      <p class="muted">The delivery car recognises the patient from these photos, so use clear photos of their face from the front. Changes are used from the next delivery. To replace a photo, add the new one and remove the old one.</p>
       <div id="single-patient-gallery" class="patient-gallery"></div>
     </section>
   </div>

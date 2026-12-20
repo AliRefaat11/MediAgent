@@ -196,3 +196,123 @@ def test_plan_refuses_a_car_with_other_code(tmp_path):
     out = plan.find_patient(_Session(code="2025-01-01a"))
     assert out == {"event": c.NAV_FAILED, "reason": c.CAR_CODE_MISMATCH}
     assert not cars                            # never moved
+
+
+def test_plan_needs_a_photo_of_the_patient(tmp_path):
+    from backend.navigator import contract as c
+    from backend.navigator.plan import DeliveryPlan
+
+    class NoFaces:
+        def enroll(self, images):
+            return 0
+
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    cars = []
+    plan = DeliveryPlan(make_car=lambda s: cars.append(OfflineCar(World())) or cars[-1],
+                        make_vision=NoFaces, maps_dir=DATA, out_dir=str(tmp_path),
+                        patient_photos=[str(photos)], log=lambda line: None)
+    session = _Session()
+    assert plan.find_patient(session) == {"event": c.NAV_FAILED, "reason": c.NO_PATIENT_PHOTO}
+    assert session.resets == 0                 # never left the dock
+
+
+def test_photo_files_takes_files_and_folders(tmp_path):
+    from backend.navigator.plan import photo_files
+
+    (tmp_path / "a.jpg").write_bytes(b"x")
+    (tmp_path / "b.PNG").write_bytes(b"x")
+    (tmp_path / "notes.txt").write_text("x")
+    one = tmp_path / "one.jpeg"
+    one.write_bytes(b"x")
+    found = photo_files([str(tmp_path), str(one), str(tmp_path / "missing.jpg")])
+    assert sorted(map(lambda f: f.rsplit("\\", 1)[-1].rsplit("/", 1)[-1], found)) == \
+        ["a.jpg", "b.PNG", "one.jpeg", "one.jpeg"]
+
+
+def test_plan_learns_the_face_again_when_the_photos_change(tmp_path):
+    from backend.navigator.plan import DeliveryPlan
+
+    class CountingVision:
+        def __init__(self):
+            self.calls = []
+
+        def enroll(self, images):
+            self.calls.append(len(images))
+            return len(images)
+
+    from PIL import Image
+
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    Image.new("RGB", (8, 8)).save(photos / "a.jpg")
+    vision = CountingVision()
+    plan = DeliveryPlan(make_vision=lambda: vision, patient_photos=[str(photos)], log=lambda line: None)
+    assert plan._vision(need_patient=True) is vision
+    assert plan._vision(need_patient=True) is vision
+    assert vision.calls == [1]                 # same photos: not learnt again
+    Image.new("RGB", (8, 8)).save(photos / "b.jpg")
+    plan._vision(need_patient=True)
+    assert vision.calls == [1, 2]
+
+
+def test_plan_reads_the_dashboard_photos_main_first(tmp_path, monkeypatch):
+    import sqlite3
+
+    from backend.navigator import plan as plan_mod
+
+    uploads = tmp_path / "dashboard" / "static" / "uploads" / "patients"
+    uploads.mkdir(parents=True)
+    for name in ("old.jpg", "main.jpg"):
+        (uploads / name).write_bytes(b"x")
+    db_path = tmp_path / "m.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE patient_photos (id INTEGER PRIMARY KEY, patient_id INT, url TEXT, "
+                     "is_primary INT, uploaded_at REAL)")
+        conn.executemany("INSERT INTO patient_photos (patient_id, url, is_primary, uploaded_at) VALUES (1, ?, ?, 0)",
+                         [("/static/uploads/patients/old.jpg", 0), ("/static/uploads/patients/main.jpg", 1),
+                          ("/static/uploads/patients/deleted.jpg", 0)])
+    monkeypatch.setattr(plan_mod, "ROOT", str(tmp_path))
+    files = plan_mod.dashboard_photo_files(str(db_path))
+    assert [f.replace("\\", "/").rsplit("/", 1)[-1] for f in files] == ["main.jpg", "old.jpg"]
+    assert plan_mod.dashboard_photo_files(str(tmp_path / "none.db")) == []
+
+
+def test_final_approach_turns_to_a_face_just_seen_without_looking_round():
+    from backend.navigator.approach import ApproachMixin
+
+    class Car:
+        def __init__(self):
+            self.turns = []
+
+        def pose(self):
+            return (1.0, 1.0, 0.0)
+
+        def forward(self, d, speed):
+            return {"result": "done"}
+
+    class Ex:
+        def face(self, heading):
+            pass
+
+        def drain_sonar(self):
+            pass
+
+    class Stub(ApproachMixin):
+        def __init__(self):
+            self.car, self.ex, self.lines, self.looked_round = Car(), Ex(), [], 0
+
+        def log(self, line):
+            self.lines.append(line)
+
+        def aim_at_person(self, tx, ty):
+            self.looked_round += 1
+            return True
+
+    s = Stub()
+    fresh = {"xy": (2.0, 1.0), "similarity": 0.6, "car": (1.05, 1.0, 0.0)}
+    assert s.approach(fresh, final_only=True)
+    assert s.looked_round == 0
+    old = {"xy": (2.0, 1.0), "similarity": 0.6, "car": (3.0, 3.0, 0.0)}   # seen from elsewhere
+    assert s.approach(old, final_only=True)
+    assert s.looked_round == 1

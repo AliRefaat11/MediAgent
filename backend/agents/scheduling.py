@@ -6,6 +6,8 @@ from datetime import datetime
 from backend import db
 from backend.agents.base import Agent, DeviceWatch
 from backend.protocol import (
+    CAREGIVER_DECISION,
+    DECISION_RESEND,
     DISPENSER_COMMAND,
     DISPENSER_OFFLINE,
     DISPENSER_STATE,
@@ -18,6 +20,7 @@ from backend.protocol import (
     LOAD_FAILED,
     MISSED,
     PAST_GRACE,
+    RESEND,
     ROBOT_STATE,
     ROBOT_UNAVAILABLE,
     SCHEDULE_CHANGED,
@@ -49,7 +52,9 @@ class SchedulingAgent(Agent):
         self.in_flight = None
         self.unavailable_since = None
         self.generated_for = None
+        self.resends = []          # doses the caregiver asked to send again, oldest first
         ctx.bus.subscribe(DISPENSER_STATUS, self.on_dispenser_status)
+        ctx.bus.subscribe(CAREGIVER_DECISION, self.on_decision)
         ctx.bus.subscribe(DISPENSER_STATE, self.on_dispenser_state)
         ctx.bus.subscribe(ROBOT_STATE, self.on_robot_state)
         ctx.bus.subscribe(FAILURE, self.on_failure)
@@ -85,6 +90,42 @@ class SchedulingAgent(Agent):
         if message.get("dose_id") == self.in_flight:
             self.in_flight = None
 
+    def on_decision(self, message):
+        """The caregiver asked for a failed or missed dose to be sent again.
+
+        If the pill is still in the car's cup it goes out again without a new
+        pill. Only if the cup is empty is a new pill dispensed; if the car had
+        reached the patient that is flagged, because the patient may have taken
+        the first pill without confirming.
+        """
+        dose_id = message.get("dose_id")
+        if message.get("decision") != DECISION_RESEND:
+            # the caregiver will give it: drop a resend that has not started yet
+            self.resends = [r for r in self.resends if r["dose"]["id"] != dose_id]
+            return
+        dose = db.get_dose(self.ctx.db, dose_id) if dose_id is not None else None
+        if dose is None or dose["status"] not in (FAILED, MISSED):
+            return
+        if dose_id in (self.in_flight, self.current and self.current["id"]) \
+                or any(r["dose"]["id"] == dose_id for r in self.resends):
+            return
+        cup_g = (self.robot.last or {}).get("cup_g")
+        was_loaded = db.has_event(self.ctx.db, dose_id, "dose_loaded")
+        if cup_g is not None:
+            pill_in_cup = cup_g > 0
+        else:
+            pill_in_cup = was_loaded       # the car cannot weigh: assume the pill is still aboard
+        reached_patient = db.has_event(self.ctx.db, dose_id, "arrived")
+        info = {
+            "medication": dose["medication"],
+            "pill_in_cup": pill_in_cup,
+            "new_pill": not pill_in_cup,
+            "double_dose_risk": (not pill_in_cup) and reached_patient,
+            "cup_g": cup_g,
+        }
+        self.resends.append({"dose": dict(dose), "skip_load": pill_in_cup})
+        self.send(RESEND, info, dose_id)
+
     def on_schedule_changed(self, message):
         # Re-sync that schedule's not-yet-started doses (including one queued
         # behind another delivery); never the dose being loaded or delivered.
@@ -100,6 +141,8 @@ class SchedulingAgent(Agent):
         self._generate_if_new_day(now)
         self._expire_stale(now)
 
+        if not self.current and self.resends:
+            self._start_resend(now)
         if not self.current:
             due = db.get_due_doses(self.ctx.db, now)
             if not due:
@@ -147,6 +190,26 @@ class SchedulingAgent(Agent):
 
     # --------------------------------------------------------------- model
 
+    def _start_resend(self, now):
+        """Start the oldest resend once the car is free (it waits like any dose)."""
+        item = self.resends[0]
+        if item["skip_load"]:
+            if self._robot_status(now) != "ready":
+                return                       # wait at the dock until the car can go
+            self.resends.pop(0)
+            self.current = dict(item["dose"])
+            self.retries = 0
+            self.load_started = None
+            self.start_waiting = now         # the pill is aboard: hand it to the car
+            return
+        if self._blocker(now, item["dose"]) is not None:
+            return
+        self.resends.pop(0)
+        self.current = dict(item["dose"])
+        self.retries = 0
+        self.start_waiting = None
+        self._request_load(now)
+
     def _blocker(self, now, dose):
         """Why the next dose cannot start now, or None if it can."""
         robot = self._robot_status(now)
@@ -166,6 +229,9 @@ class SchedulingAgent(Agent):
             return "offline"
         if self.in_flight is not None or self.robot.state not in ("IDLE", "CHARGING"):
             return "busy" if self.robot.state != "EMERGENCY_STOP" else "stopped"
+        navigator = getattr(self.ctx, "navigator", None)
+        if navigator is not None and navigator.busy == "map":
+            return "busy"     # mapping the flat: the dose waits until the car is back
         battery = (self.robot.last or {}).get("battery", 0)
         if battery < self.ctx.config.min_battery:
             return "low_battery"

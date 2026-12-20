@@ -347,10 +347,13 @@ class SimDevices:
                  confirm_prob=0.0, obstacle_prob=0.0, obstacle_s=6.0,
                  travel_time=20.0, seed=None, confirm_method="button", robot=None):
         """``robot``: a ready-made robot device (e.g. the navigator's FakeCar)
-        to use instead of RobotSim."""
+        to use instead of RobotSim, or False for no simulated robot (the car
+        is real, or it is the Webots car)."""
+        if robot is False:
+            robot_bus = dispenser_bus
         self.buses = [dispenser_bus] if dispenser_bus is robot_bus else [dispenser_bus, robot_bus]
         self.dispenser = DispenserSim(dispenser_bus, clock, load_fail_prob, seed=seed)
-        self.robot = robot or RobotSim(
+        self.robot = None if robot is False else robot or RobotSim(
             robot_bus, clock, confirm_prob=confirm_prob, obstacle_prob=obstacle_prob,
             obstacle_s=obstacle_s, travel_time=travel_time, seed=seed,
             confirm_method=confirm_method,
@@ -361,20 +364,25 @@ class SimDevices:
             for bus in self.buses:
                 bus.pump()
         self.dispenser.tick(now)
-        self.robot.tick(now)
+        if self.robot is not None:
+            self.robot.tick(now)
 
     @classmethod
     def over_mqtt(cls, host, port, clock, **kwargs):
         """One MQTT connection per device, each with an OFFLINE Last Will."""
         dispenser_bus = MqttBus(host, port, client_id="mediagent-dispenser-sim",
                                 will=(DISPENSER_STATE, offline_message(DISPENSER, clock)))
+        if kwargs.get("robot") is False:
+            return cls(dispenser_bus, dispenser_bus, clock, **kwargs)
         robot_bus = MqttBus(host, port, client_id="mediagent-robot-sim",
                             will=(ROBOT_STATE, offline_message(ROBOT, clock)))
         return cls(dispenser_bus, robot_bus, clock, **kwargs)
 
     def close(self, clock):
-        for bus, source, topic in ((self.buses[0], DISPENSER, DISPENSER_STATE),
-                                   (self.buses[-1], ROBOT, ROBOT_STATE)):
+        devices = [(self.buses[0], DISPENSER, DISPENSER_STATE)]
+        if self.robot is not None:
+            devices.append((self.buses[-1], ROBOT, ROBOT_STATE))
+        for bus, source, topic in devices:
             if isinstance(bus, MqttBus):
                 bus.close((topic, offline_message(source, clock)))
 

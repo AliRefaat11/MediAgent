@@ -348,6 +348,13 @@ def create_app(
             rows = db.recent_doses(connection, limit, statuses or None, order)
         return jsonify(rows)
 
+    @app.post("/doses/<int:dose_id>/decision")
+    def dose_decision(dose_id):
+        """The caregiver's answer for a failed or missed dose: resend, manual or given."""
+        body = request.get_json(silent=True) or {}
+        decision = body.get("decision") or request.form.get("decision")
+        return send_command({"type": "decision", "dose_id": dose_id, "decision": decision})
+
     # -------------------------------------------------------- notifications
 
     @app.get("/notifications")

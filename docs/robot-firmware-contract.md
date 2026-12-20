@@ -49,7 +49,7 @@ Every command has an `id`. When it ends, the car sends `motion_done` on
 | `turn` | `angle_deg` | −360 to 360 | Positive = left |
 | `velocity` | `v`, `w`, `duration_s` | v ±0.15 m/s, w ±2 rad/s, up to 5 s | |
 | `stop` | none | | Ends the current move with result `stopped` |
-| `reset_odom` | none | | Sets x, y, heading to 0 (car is on the dock) |
+| `reset_odom` | none | | Sets x, y, heading to 0 (car is on the dock). While `RETURNING` it also sends `docked` and goes to `CHARGING` |
 | `set_odom` | `x`, `y`, `heading_deg` | | The laptop corrected the position (dock markers) |
 | `camera_tilt` | `angle_deg` | −30 to 45 | 0 = level, up is positive. Reply after the servo has had time to move (about 0.6 s) |
 | `scanner` | optional `angle_deg` | −90 to 90 | Hold the sonar at an angle; no angle = sweep again |
@@ -65,7 +65,7 @@ with `replaced`).
 | `obstacle` | `distance_cm`, `clearer_side` (`left` / `right`) | The sonar sees something inside the stop distance |
 | `path_clear` | none | The obstacle is gone |
 | `dose_in_cup` | `grams` | The cup's load cell saw the pill arrive |
-| `confirmed` | `method`: `weight` (`button` and `lid` stay for the simulator) | The patient took the pill |
+| `confirmed` | `method`: `weight` (`button` and `lid` stay for the simulator) | The cup's load cell saw the pill lifted out. The car stays with the patient: the dose is confirmed by the patient's slide on the patient page, and `weight` only counts if the confirmation time runs out |
 | `arrived`, `docked`, `emergency_stop` | as today | Unchanged |
 
 `motion_done` results: `done`, `obstacle` (adds `ahead_m`, and `left_m` /
@@ -108,7 +108,8 @@ at 1 m and 8 dB lost per wall until the real band is calibrated.
   (the car did not answer a move), `navigator_error` (the laptop navigation
   code failed), `dock_failed` (could not reverse into the dock) and
   `car_code_mismatch` (the car's `code` in `robot/state` is not the one the
-  laptop expects).
+  laptop expects) and `no_patient_photo` (no usable face photo of the patient
+  to search with).
 - The laptop also has `navigator/event` (`arrived`, `not_found`, `docked`,
   `failed`, `mapped`), used only between the navigator and the Delivery Agent.
   The car never sends or reads it.
@@ -116,9 +117,18 @@ at 1 m and 8 dB lost per wall until the real band is calibrated.
   *(name not decided: `robot_not_docked` or `no_robot`)*, `sensor_fault`,
   `double_drop`.
 
-## 9. Known differences in the Webots car today
+## 9. The Webots car
 
-These need small changes when the simulator is moved onto this contract:
+The Webots car follows this contract from code version `2026-12-20b`: it
+reads `action` on `robot/command`, answers `robot/alert`, and after
+`reset_odom` while `RETURNING` it sends `docked`, goes to `CHARGING`, then
+`IDLE`. Two things exist only in the simulator:
 
-- It reads `robot/command` with the key `command`; the backend sends `action`.
-- It calls the patient through `sim/control` (`call_patient`), not `robot/alert`.
+- When the dispenser reports a load (`dispenser/status` with `loaded: true`)
+  and the car is on the dock, it puts the pill's weight in its cup. On the real
+  car the load cell sees the pill drop.
+- On `robot/alert` `call_patient` it also asks the simulator (`sim/control`) to
+  turn everyone who can hear it (patient and visitor) towards the car, as a
+  real buzzer would. With `auto_take` switched on, when the backend says the
+  car arrived (`agents/arrived`) the simulator has the patient take the cup if
+  the car is really within reach.

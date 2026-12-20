@@ -5,9 +5,12 @@ from backend.agents.base import Agent
 from backend.protocol import (
     ARRIVED,
     CMD_ALERT,
+    CONFIRM_APP,
+    CONFIRM_WEIGHT,
     DOSE_DONE,
     EV_CONFIRMED,
     FAILURE,
+    PATIENT_CONFIRM,
     REMINDER,
     ROBOT_COMMAND,
     ROBOT_EVENT,
@@ -21,7 +24,11 @@ class ReminderAgent(Agent):
     Rule 1: robot arrived -> alert (buzzer, LED, LCD text).
     Rule 2: every ``reminder_interval`` while unconfirmed -> alert again, at
             most ``reminder_max_repeats`` times.
-    Rule 3: ``confirmed`` (button or tray-lid sensor) -> alert off, dose taken.
+    Rule 3: the patient confirms (the slide on the patient page, or the
+            robot's button or tray-lid sensor) -> alert off, dose taken.
+    Rule 4: the cup was lifted (``confirmed`` with method ``weight``) is not a
+            confirmation: keep reminding. Escalation uses it as the backup
+            when the confirmation deadline passes.
     """
 
     source = REMINDER
@@ -34,6 +41,7 @@ class ReminderAgent(Agent):
         self.repeats = 0
         ctx.bus.subscribe(ARRIVED, self.on_arrived)
         ctx.bus.subscribe(ROBOT_EVENT, self.on_robot_event)
+        ctx.bus.subscribe(PATIENT_CONFIRM, self.on_patient_confirm)
         ctx.bus.subscribe(DOSE_DONE, self.on_dose_done)
         ctx.bus.subscribe(FAILURE, self.on_failure)
 
@@ -51,10 +59,21 @@ class ReminderAgent(Agent):
             or message.get("dose_id") != self.dose_id
         ):
             return
+        if message.get("method") == CONFIRM_WEIGHT:
+            return  # the cup was lifted: wait for the patient to confirm (Rule 4)
+        self._taken(message.get("method", "button"))
+
+    def on_patient_confirm(self, message):
+        # The slide carries no dose id: it confirms the dose that is waiting.
+        if self.dose_id is None or message.get("dose_id") not in (None, self.dose_id):
+            return
+        self._taken(message.get("method", CONFIRM_APP))
+
+    def _taken(self, method):
         dose_id = self.dose_id
         self._alert(False, "")
         self._stop()
-        self.send(DOSE_DONE, {"result": TAKEN, "method": message.get("method", "button")}, dose_id)
+        self.send(DOSE_DONE, {"result": TAKEN, "method": method}, dose_id)
 
     def on_dose_done(self, message):
         if message.get("dose_id") == self.dose_id:

@@ -66,6 +66,21 @@ def parse_args(argv=None):
         help="with --navigator --mqtt: run the real map-and-face search (needs a map from "
              "Stage 1 in backend/navigator/data/maps and the vision models)",
     )
+    parser.add_argument(
+        "--webots", action="store_true",
+        help="drive the Webots car: same as --mqtt --navigator --search, plus a simulated "
+             "dispenser (the car itself is the one in Webots)",
+    )
+    parser.add_argument("--maps", help="folder with the map from Stage 1 (default backend/navigator/data/maps)")
+    parser.add_argument(
+        "--patient-photos", action="append",
+        help="photo or folder of photos of the patient's face, instead of the photos the "
+             "caregiver uploaded on the dashboard's Patient Profile tab; can be given more than once",
+    )
+    parser.add_argument(
+        "--map-home", action="store_true",
+        help="with --search or --webots: map the flat first (Stage 1), then wait for doses",
+    )
     parser.add_argument("--add-schedule", type=parse_schedule)
     parser.add_argument("--dashboard", action="store_true")
     parser.add_argument("--port", type=int, default=5000)
@@ -81,20 +96,30 @@ def parse_args(argv=None):
             "running on the real clock so doses go out at their scheduled times."
         )
         args.speed = 1.0
+    if args.webots:
+        if args.sim:
+            parser.error("--webots already simulates the dispenser; leave out --sim")
+        args.mqtt = args.navigator = args.search = True
     if args.navigator and args.mqtt and args.sim:
         parser.error("--navigator with --mqtt --sim is not supported yet: run the Webots car, "
                      "or leave out --mqtt to use the in-process FakeCar")
     if args.search and not (args.navigator and args.mqtt and not args.sim):
         parser.error("--search needs --navigator --mqtt with a real or Webots car")
+    if (args.map_home or args.maps or args.patient_photos) and not args.search:
+        parser.error("--map-home, --maps and --patient-photos need --search or --webots")
     for name in ("confirm_prob", "obstacle_prob", "load_fail_prob"):
         if not 0 <= getattr(args, name) <= 1:
             parser.error(f"--{name.replace('_', '-')} must be between 0 and 1")
     return args
 
-def search_navigator(ctx):
-    from backend.navigator import DeliveryPlan, Navigator
+def search_navigator(args):
+    def make(ctx):
+        from backend.navigator import DeliveryPlan, Navigator
 
-    return Navigator(ctx, plan=DeliveryPlan())
+        return Navigator(ctx, plan=DeliveryPlan(maps_dir=args.maps, patient_photos=args.patient_photos,
+                                                db_path=str(args.db)))
+
+    return make
 
 
 def run(argv=None):
@@ -116,6 +141,9 @@ def run(argv=None):
     )
     if not args.mqtt:
         devices = None  # simulated devices on the in-process LocalBus
+    elif args.webots:
+        devices = SimDevices.over_mqtt(args.host, args.mqtt_port, clock, robot=False, **sim_kwargs)
+        print("Simulated dispenser on MQTT; waiting for the Webots car (press play in Webots)")
     elif args.sim:
         devices = SimDevices.over_mqtt(args.host, args.mqtt_port, clock, **sim_kwargs)
     else:
@@ -143,9 +171,12 @@ def run(argv=None):
         broadcaster=broadcaster,
         devices=devices,
         verbose=True,
-        navigator=search_navigator if args.search else args.navigator,
+        navigator=search_navigator(args) if args.search else args.navigator,
         **sim_kwargs,
     )
+    if args.map_home:
+        print("Mapping the flat first (Stage 1); doses wait until the car is back on the dock")
+        runtime.navigator.map_home()
 
     if args.dashboard:
         from dashboard.app import create_app

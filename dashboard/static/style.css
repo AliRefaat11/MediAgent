@@ -338,6 +338,7 @@ input[type="checkbox"] { width: 19px; height: 19px; accent-color: var(--navy); }
 .patient-card[data-mode="waiting"] { border-color: var(--crimson); animation: pulseRing 1.8s infinite; }
 .patient-card[data-mode="waiting"] .patient-icon { color: #fff; background: var(--crimson); }
 .patient-card[data-mode="done"] { border-color: #22c55e; }
+.decision-actions { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .patient-card[data-mode="done"] .patient-icon { color: var(--good); background: var(--good-bg); }
 
 /* ------------------------------------------- KPI summary strip */

@@ -33,6 +33,13 @@ from backend.protocol import (
     ROBOT_STATE,
     SCHEDULE_CHANGED,
     SIM_CONTROL,
+    PATIENT_CONFIRM,
+    CONFIRM_APP,
+    CAREGIVER_DECISION,
+    DECISION_GIVEN,
+    DECISION_MANUAL,
+    DECISIONS,
+    RESEND,
 )
 from backend.simulator import SimDevices
 from backend.validation import ValidationError, validate_schedule
@@ -124,6 +131,7 @@ class Runtime:
             "active_dose": None,
             "alert_on": False,
             "alert_text": "",
+            "alert_seq": 0,      # +1 on every reminder: the patient page rings again
             "alerts": [n for n in reversed(notifications) if n["level"] != "info"][-20:],
             "cycle": None,
             "queued": 0,
@@ -151,7 +159,10 @@ class Runtime:
             ROBOT_STATE,
             ROBOT_COMMAND,
             ROBOT_EVENT,
+            PATIENT_CONFIRM,
             SCHEDULE_CHANGED,
+            CAREGIVER_DECISION,
+            RESEND,
         ):
             self.bus.subscribe(topic, lambda payload, topic=topic: self._on_message(topic, payload))
 
@@ -227,7 +238,8 @@ class Runtime:
         previous = self._last_broadcast or {}
         important = any(
             self.snapshot.get(key) != previous.get(key)
-            for key in ("robot_state", "cycle", "active_dose", "alert_on", "alert_text", "queued", "next_dose")
+            for key in ("robot_state", "cycle", "active_dose", "alert_on", "alert_text", "alert_seq",
+                        "queued", "next_dose")
         )
         if not important and wall - self._last_broadcast_wall < 1.0:
             return
@@ -311,13 +323,21 @@ class Runtime:
                 "slots": payload.get("slots", self.snapshot["dispenser"].get("slots", {})),
             })
         elif topic == ROBOT_COMMAND and payload.get("action") == "alert":
-            self._replace(alert_on=bool(payload.get("on")), alert_text=payload.get("text", ""))
+            on = bool(payload.get("on"))
+            self._replace(alert_on=on, alert_text=payload.get("text", ""),
+                          alert_seq=self.snapshot["alert_seq"] + (1 if on else 0))
             cycle = self.snapshot["cycle"]
             if payload.get("on") and cycle and cycle["dose_id"] == dose_id and cycle["stage"] in ("arrived", "waiting"):
                 self._cycle(dose_id, now, stage="waiting")
         elif topic == SCHEDULE_CHANGED:
             self.broadcaster.publish("schedules", payload)
             self.broadcaster.publish("doses", {})
+        elif topic == CAREGIVER_DECISION:
+            if payload.get("decision") == DECISION_GIVEN and dose_id is not None:
+                db.set_status(self.connection, dose_id, "taken")   # given by hand
+            self.broadcaster.publish("doses", {"dose_id": dose_id})
+        elif topic == RESEND:
+            self.broadcaster.publish("doses", {"dose_id": dose_id})
 
     def _on_dose_done(self, payload, now):
         dose_id = payload["dose_id"]
@@ -368,6 +388,7 @@ class Runtime:
             "dose_id": payload.get("dose_id"),
             "message": payload.get("message", ""),
             "reason": payload.get("reason"),
+            "ask": payload.get("ask"),
             "acked": False,
             "acked_ts": None,
             "repeat": 0,
@@ -401,8 +422,8 @@ class Runtime:
             except queue.Empty:
                 return
             if command == "confirm":
-                # The patient page's button stands in for the robot's button.
-                self.out.send(SIM_CONTROL, {"device": "robot", "action": "press_button"})
+                # The patient's slide on the patient page: their own confirmation.
+                self.out.send(PATIENT_CONFIRM, {"method": CONFIRM_APP})
                 continue
             if not isinstance(command, dict):
                 continue
@@ -453,6 +474,8 @@ class Runtime:
             # Escalation stops repeating it; the recorder (_on_ack) writes the DB.
             self.out.send(CAREGIVER_ACK, {"notification_id": notification_id}, row["dose_id"])
             return {"ok": True, "status": 200, "id": notification_id}
+        if kind == "decision":
+            return self._decision(command)
         if kind == "sim":
             device, action = command.get("device"), command.get("action")
             if action not in SIM_ACTIONS.get(device, ()):
@@ -461,6 +484,28 @@ class Runtime:
             self.out.send(SIM_CONTROL, {"device": device, "action": action, **extra})
             return {"ok": True, "status": 200}
         return {"ok": False, "status": 400, "errors": {"type": f"unknown command {kind!r}"}}
+
+    def _decision(self, command):
+        """The caregiver's answer for a failed or missed dose (see EscalationAgent)."""
+        decision = command.get("decision")
+        if decision not in DECISIONS:
+            return {"ok": False, "status": 400, "errors": {"decision": f"must be one of {', '.join(DECISIONS)}"}}
+        try:
+            dose_id = int(command.get("dose_id"))
+        except (TypeError, ValueError):
+            return {"ok": False, "status": 400, "errors": {"dose_id": "a dose id is needed"}}
+        dose = db.get_dose(self.connection, dose_id)
+        if dose is None:
+            return {"ok": False, "status": 404, "errors": {"dose_id": "dose not found"}}
+        if dose["status"] not in ("failed", "missed"):
+            return {"ok": False, "status": 409,
+                    "errors": {"dose_id": f"the dose is {dose['status']}, not failed or missed"}}
+        if decision == DECISION_GIVEN:
+            if db.last_decision(self.connection, dose_id) != DECISION_MANUAL:
+                return {"ok": False, "status": 409,
+                        "errors": {"decision": "only a dose left for the caregiver can be marked given"}}
+        self.out.send(CAREGIVER_DECISION, {"decision": decision}, dose_id)
+        return {"ok": True, "status": 200, "dose_id": dose_id, "decision": decision}
 
     def _schedule_changed(self, action, schedule):
         self.out.send(

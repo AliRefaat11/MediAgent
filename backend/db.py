@@ -70,6 +70,10 @@ def _migrate(connection) -> None:
         connection.execute(
             "ALTER TABLE schedules ADD COLUMN days TEXT NOT NULL DEFAULT ''"
         )
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(notifications)")}
+    if "ask" not in columns:
+        # A question for the caregiver, e.g. "resend_or_manual" for a missed dose.
+        connection.execute("ALTER TABLE notifications ADD COLUMN ask TEXT")
 
 
 # ---------------------------------------------------------------- schedules
@@ -304,6 +308,21 @@ def log_event(
     connection.commit()
 
 
+def has_event(connection, dose_id: int, kind: str) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM events WHERE dose_id = ? AND kind = ? LIMIT 1", (dose_id, kind)
+    ).fetchone() is not None
+
+
+def last_decision(connection, dose_id: int):
+    """The caregiver's last answer for this dose ("resend", "manual", "given") or None."""
+    row = connection.execute(
+        "SELECT detail FROM events WHERE dose_id = ? AND kind = 'decision' ORDER BY id DESC LIMIT 1",
+        (dose_id,),
+    ).fetchone()
+    return _loads(row["detail"]).get("decision") if row else None
+
+
 def recent_events(connection, limit: int = 30):
     return connection.execute(
         "SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)
@@ -333,7 +352,10 @@ def recent_doses(connection, limit: int = 50, statuses=None, order: str = "desc"
               ORDER BY e.id DESC LIMIT 1) AS done_detail,
             (SELECT e.ts FROM events e
               WHERE e.dose_id = d.id AND e.kind = 'dose_done'
-              ORDER BY e.id DESC LIMIT 1) AS finished_ts
+              ORDER BY e.id DESC LIMIT 1) AS finished_ts,
+            (SELECT e.detail FROM events e
+              WHERE e.dose_id = d.id AND e.kind = 'decision'
+              ORDER BY e.id DESC LIMIT 1) AS decision_detail
         FROM doses d {where}
         ORDER BY d.due_ts {direction}, d.id {direction}
         LIMIT ?
@@ -345,6 +367,9 @@ def recent_doses(connection, limit: int = 50, statuses=None, order: str = "desc"
         data = dict(row)
         failure = _loads(data.pop("failure_detail"))
         done = _loads(data.pop("done_detail"))
+        # The caregiver's last answer for a failed/missed dose: "resend",
+        # "manual" (left for the caregiver to give) or "given" (they gave it).
+        data["decision"] = _loads(data.pop("decision_detail")).get("decision")
         reason = None
         if data["status"] == "failed":
             reason = failure.get("reason")
@@ -372,8 +397,8 @@ def save_notification(connection, payload: dict) -> None:
     connection.execute(
         """
         INSERT OR IGNORE INTO notifications
-            (id, ts, level, dose_id, message, reason, acked)
-        VALUES (?, ?, ?, ?, ?, ?, 0)
+            (id, ts, level, dose_id, message, reason, ask, acked)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0)
         """,
         (
             payload["id"],
@@ -382,6 +407,7 @@ def save_notification(connection, payload: dict) -> None:
             payload.get("dose_id"),
             payload["message"],
             payload.get("reason"),
+            payload.get("ask"),
         ),
     )
     connection.commit()

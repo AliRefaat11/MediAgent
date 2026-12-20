@@ -16,6 +16,14 @@ class ApproachMixin:
         px, py, _ = self.car.pose()
         self.ex.face(math.atan2(y - py, x - px))
 
+    def face_still_fresh(self, sight, moved_m=0.3):
+        """True if `sight` is a real face sighting made from (about) where the car is now."""
+        if not sight or "similarity" not in sight or not sight.get("car"):
+            return False
+        cx, cy = sight["car"][0], sight["car"][1]
+        px, py, _ = self.car.pose()
+        return math.hypot(px - cx, py - cy) <= moved_m
+
     def aim_at_person(self, tx, ty):
         """Turn so the person nearest the expected spot is straight ahead (odometry can be a bit off)."""
         px, py, th = self.car.pose()
@@ -52,6 +60,7 @@ class ApproachMixin:
     def approach(self, sight, final_only=False):
         """Drive to the patient seen in `sight`. True when parked in front of them."""
         tx, ty = sight["xy"]
+        latest = sight            # the last time the patient's face was seen
         for stage in (("final",) if final_only else ("approach", "final")):
             px, py, _ = self.car.pose()
             d = math.hypot(tx - px, ty - py)
@@ -81,6 +90,7 @@ class ApproachMixin:
                 # look again from closer: aim better
                 self.face_point(tx, ty)
                 again = self.look_for_patient(turns=1) or self.sweep_for_patient()
+                latest = again
                 if again:
                     tx, ty = again["xy"]
                     self.log(f"   patient confirmed at ({tx:.2f}, {ty:.2f})")
@@ -88,6 +98,7 @@ class ApproachMixin:
                     # the first sighting was a small, far face: its distance guess is rough. Call
                     # them so they face the car, and measure again from here before going in.
                     again = self.call_and_look("to see the face again from closer") if hasattr(self, "calls") else None
+                    latest = again
                     if again:
                         tx, ty = again["xy"]
                         self.log(f"   patient confirmed at ({tx:.2f}, {ty:.2f}) after calling")
@@ -95,9 +106,15 @@ class ApproachMixin:
                         self.log("   did not see the face again from closer: going on with the first guess")
             if stage == "final":
                 self.face_point(tx, ty)
-                aimed = self.aim_at_person(tx, ty)
-                if not aimed:
-                    self.face_point(tx, ty)
+                if self.face_still_fresh(latest):
+                    # the face was just seen from here: turning to it is enough, no need to
+                    # look left and right for the person again
+                    aimed = True
+                    self.log("   facing the patient's face just seen")
+                else:
+                    aimed = self.aim_at_person(tx, ty)   # face lost: look round for the person
+                    if not aimed:
+                        self.face_point(tx, ty)
                 time.sleep(0.4)
                 ahead = self.car.fresh_sonar_ahead(time.time()) if hasattr(self.car, "fresh_sonar_ahead") else None
                 px, py, _ = self.car.pose()

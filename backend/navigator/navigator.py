@@ -7,6 +7,7 @@ navigator decides *how* the car gets there, by sending low-level moves through
 * ``arrived``: parked next to the patient
 * ``not_found``: the search ended without finding the patient
 * ``docked``: back on the dock
+* ``mapped``: a mapping run finished (no dose)
 * ``failed`` with a ``reason``: the job could not carry on
 
 Each job runs on its own worker thread, so the single-threaded runtime loop
@@ -98,6 +99,10 @@ class Navigator:
 
     def return_to_dock(self, dose_id):
         self._start("return", dose_id, self.plan.go_home)
+
+    def map_home(self):
+        """Stage 1: map the flat (only plans that can, such as ``DeliveryPlan``)."""
+        self._start("map", None, self.plan.map_home)
 
     def stop(self):
         """Cancel the current job and tell the car to stop where it is."""
