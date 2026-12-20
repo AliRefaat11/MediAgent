@@ -15,6 +15,9 @@ class Config:
     start_timeout: float = 10          # s for the robot to report DELIVERING after "deliver"
     obstacle_limit: int = 3
     delivery_timeout: float = 120
+    # With the navigator the car has to search the home, so it gets longer.
+    # Placeholder until the team agrees a number (contract.PENDING).
+    search_timeout: float = 30 * 60
     critical_battery: float = 15
     # Reminder
     reminder_interval: float = 60

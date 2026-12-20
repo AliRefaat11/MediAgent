@@ -66,16 +66,33 @@ class Runtime:
         confirm_method="button",
         devices=None,
         verbose=False,
+        navigator=None,
     ):
         """``devices``: None runs the simulated dispenser and robot on this
         bus; a ``SimDevices`` instance is stepped as given (e.g. with its own
-        MQTT connections); False means real or external devices."""
+        MQTT connections); False means real or external devices.
+
+        ``navigator``: None or False keeps the old behaviour (the robot drives
+        to the patient by itself). True, or a ``Navigator`` factory taking the
+        context, lets the Delivery Agent drive the car through the navigator;
+        the in-process simulated robot is then the motion-level ``FakeCar``."""
         self.connection = connection
         self.clock = clock
         self.bus = bus or LocalBus()
         self.config = config
         self.verbose = verbose
         self.ctx = Context(clock, self.bus, connection, config)
+        robot_device = None
+        if navigator:
+            from backend.navigator import Navigator
+            from backend.navigator.fake_car import FakeCar
+
+            factory = Navigator if navigator is True else navigator
+            if devices is None:
+                # Created before the navigator so the car's retained state is already queued.
+                robot_device = FakeCar(self.bus, clock)
+            self.ctx.navigator = factory(self.ctx)
+        self.navigator = self.ctx.navigator
         self.broadcaster = broadcaster or Broadcaster()
         self.control_queue: queue.Queue = queue.Queue()
         self.agents = [
@@ -93,6 +110,7 @@ class Runtime:
                 load_fail_prob=load_fail_prob, confirm_prob=confirm_prob,
                 obstacle_prob=obstacle_prob, obstacle_s=obstacle_s,
                 travel_time=travel_time, seed=seed, confirm_method=confirm_method,
+                robot=robot_device,
             )
         self.devices = devices or None
         self.dispenser = self.devices.dispenser if self.devices else None

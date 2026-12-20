@@ -31,6 +31,16 @@ from backend.protocol import (
     ROBOT_UNAVAILABLE,
 )
 
+from backend.navigator.contract import (
+    NAV_ARRIVED,
+    NAV_DOCKED,
+    NAV_FAILED,
+    NAV_NOT_FOUND,
+    NAVIGATOR_ERROR,
+    NAVIGATOR_EVENT,
+    PATIENT_NOT_FOUND,
+)
+
 
 class DeliveryAgent(Agent):
     """Model-based reflex agent: a finite state machine over robot events.
@@ -40,6 +50,11 @@ class DeliveryAgent(Agent):
     publishes ``agents/failure`` and sends the robot home, except when the
     robot cannot drive safely (lost line, emergency stop, offline): then it is
     told to stop and a human has to collect it.
+
+    With a navigator (``ctx.navigator``) the car is a thin device: once it
+    reports DELIVERING the navigator drives it, and ``navigator/event``
+    replaces the robot's own ``arrived`` and ``docked``. The en-route time
+    limit is then ``search_timeout`` instead of ``delivery_timeout``.
     """
 
     source = DELIVERY
@@ -55,6 +70,9 @@ class DeliveryAgent(Agent):
         self.dispatched_at = None
         self.obstacles = 0
         self.robot = DeviceWatch(ctx.config.robot_timeout)
+        self.navigator = getattr(ctx, "navigator", None)
+        if self.navigator is not None:
+            ctx.bus.subscribe(NAVIGATOR_EVENT, self.on_navigator_event)
         ctx.bus.subscribe(DOSE_LOADED, self.on_dose_loaded)
         ctx.bus.subscribe(ROBOT_STATE, self.on_robot_state)
         ctx.bus.subscribe(ROBOT_EVENT, self.on_robot_event)
@@ -86,6 +104,8 @@ class DeliveryAgent(Agent):
         state = self.robot.state
         if self.mode == "DISPATCHING" and state == "DELIVERING":
             self.mode = "EN_ROUTE"
+            if self.navigator is not None:
+                self.navigator.deliver(self.dose_id)
         elif self.mode in self.ACTIVE and state == "EMERGENCY_STOP":
             self._fail(EMERGENCY_STOP)
         elif self.mode in self.ACTIVE and state == "OFFLINE":
@@ -114,25 +134,43 @@ class DeliveryAgent(Agent):
         elif event == EV_EMERGENCY_STOP:
             self._fail(EMERGENCY_STOP)
 
+    def on_navigator_event(self, message):
+        event = message.get("event")
+        if message.get("dose_id") != self.dose_id:
+            return
+        if event == NAV_DOCKED and self.mode == "RETURNING":
+            self._reset()
+        elif event == NAV_ARRIVED and self.mode == "EN_ROUTE":
+            self.mode = "AT_PATIENT"
+            self.send(ARRIVED, {"medication": self.medication}, self.dose_id)
+        elif event == NAV_NOT_FOUND and self.mode == "EN_ROUTE":
+            self._fail(PATIENT_NOT_FOUND)
+        elif event == NAV_FAILED:
+            if self.mode in self.ACTIVE:
+                self._fail(message.get("reason") or NAVIGATOR_ERROR)
+            elif self.mode == "RETURNING":
+                # Could not get home: stop and leave it for a person to collect.
+                self.navigator.stop()
+                self.send(ROBOT_COMMAND, {"action": CMD_STOP, "reason": message.get("reason")}, self.dose_id)
+                self._reset()
+
     def on_dose_done(self, message):
         if message.get("dose_id") != self.dose_id or self.mode not in self.ACTIVE:
             return
-        self.send(ROBOT_COMMAND, {"action": CMD_ALERT, "on": False, "text": ""}, self.dose_id)
-        self.send(ROBOT_COMMAND, {"action": CMD_RETURN}, self.dose_id)
-        self.mode = "RETURNING"
+        self._go_home()
 
     def on_failure(self, message):
         if message.get("dose_id") != self.dose_id or self.mode not in self.ACTIVE:
             return
         reason = message.get("reason")
         if reason in self.STOP_REASONS:
+            if self.navigator is not None:
+                self.navigator.stop()
             if reason != ROBOT_OFFLINE:
                 self.send(ROBOT_COMMAND, {"action": CMD_STOP, "reason": reason}, self.dose_id)
             self._reset()  # a person has to collect the robot
         else:
-            self.send(ROBOT_COMMAND, {"action": CMD_ALERT, "on": False, "text": ""}, self.dose_id)
-            self.send(ROBOT_COMMAND, {"action": CMD_RETURN}, self.dose_id)
-            self.mode = "RETURNING"
+            self._go_home()
 
     def tick(self, now):
         if self.mode not in self.ACTIVE:
@@ -144,8 +182,20 @@ class DeliveryAgent(Agent):
             self._fail(ROBOT_UNAVAILABLE)
         elif self.mode == "EN_ROUTE" and battery < self.ctx.config.critical_battery:
             self._fail(LOW_BATTERY)
-        elif self.mode == "EN_ROUTE" and now - self.started_at >= self.ctx.config.delivery_timeout:
+        elif self.mode == "EN_ROUTE" and now - self.started_at >= self._en_route_limit():
             self._fail(DELIVERY_TIMEOUT)
+
+    def _en_route_limit(self):
+        if self.navigator is not None:
+            return self.ctx.config.search_timeout
+        return self.ctx.config.delivery_timeout
+
+    def _go_home(self):
+        self.send(ROBOT_COMMAND, {"action": CMD_ALERT, "on": False, "text": ""}, self.dose_id)
+        self.send(ROBOT_COMMAND, {"action": CMD_RETURN}, self.dose_id)
+        self.mode = "RETURNING"
+        if self.navigator is not None:
+            self.navigator.return_to_dock(self.dose_id)
 
     def _fail(self, reason):
         if self.mode not in self.ACTIVE:

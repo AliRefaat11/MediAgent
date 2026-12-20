@@ -345,10 +345,12 @@ class SimDevices:
 
     def __init__(self, dispenser_bus, robot_bus, clock, *, load_fail_prob=0.0,
                  confirm_prob=0.0, obstacle_prob=0.0, obstacle_s=6.0,
-                 travel_time=20.0, seed=None, confirm_method="button"):
+                 travel_time=20.0, seed=None, confirm_method="button", robot=None):
+        """``robot``: a ready-made robot device (e.g. the navigator's FakeCar)
+        to use instead of RobotSim."""
         self.buses = [dispenser_bus] if dispenser_bus is robot_bus else [dispenser_bus, robot_bus]
         self.dispenser = DispenserSim(dispenser_bus, clock, load_fail_prob, seed=seed)
-        self.robot = RobotSim(
+        self.robot = robot or RobotSim(
             robot_bus, clock, confirm_prob=confirm_prob, obstacle_prob=obstacle_prob,
             obstacle_s=obstacle_s, travel_time=travel_time, seed=seed,
             confirm_method=confirm_method,

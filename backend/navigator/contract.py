@@ -37,13 +37,24 @@ ROBOT_SONAR = PREFIX + "robot/sonar"     # car -> navigator: angle_deg, cm
 ROBOT_BAND = PREFIX + "robot/band"       # car -> navigator: rssi of the patient band
 ROBOT_ALERT = PREFIX + "robot/alert"     # navigator -> car: call the patient
 
+# Laptop only: the navigator reports to the Delivery Agent. The car never sees it.
+NAVIGATOR_EVENT = PREFIX + "navigator/event"
+
 TOPICS: dict[str, TopicSpec] = {
     ROBOT_MOTION: TopicSpec(1),
     ROBOT_ODOM: TopicSpec(0),
     ROBOT_SONAR: TopicSpec(0),
     ROBOT_BAND: TopicSpec(0),
     ROBOT_ALERT: TopicSpec(1),
+    NAVIGATOR_EVENT: TopicSpec(1),
 }
+
+# navigator/event "event" values
+NAV_ARRIVED = "arrived"        # parked next to the patient
+NAV_NOT_FOUND = "not_found"    # searched everywhere, no patient
+NAV_DOCKED = "docked"          # back on the dock
+NAV_FAILED = "failed"          # could not carry on; carries "reason"
+NAV_EVENTS = (NAV_ARRIVED, NAV_NOT_FOUND, NAV_DOCKED, NAV_FAILED)
 
 # ---------------------------------------------------------- robot/motion
 
@@ -117,9 +128,11 @@ CAMERA_CAPTURE_HI = "/capture_hi"    # 800 x 600 JPEG still, for faces, on reque
 
 # --------------------------------------------------- failures and errors
 
-# New agents/failure reason (gap G5).
+# New agents/failure reasons (gap G5, and the navigator's own failures).
 PATIENT_NOT_FOUND = "patient_not_found"
-FAILURE_REASONS = (PATIENT_NOT_FOUND,)
+MOTION_TIMEOUT = "motion_timeout"       # the car did not answer a move in time
+NAVIGATOR_ERROR = "navigator_error"     # a bug or crash in the laptop navigation code
+FAILURE_REASONS = (PATIENT_NOT_FOUND, MOTION_TIMEOUT, NAVIGATOR_ERROR)
 
 # dispenser/status "error" values (gap G9). "jam" and "slot_empty" exist today.
 DISPENSER_JAM = "jam"

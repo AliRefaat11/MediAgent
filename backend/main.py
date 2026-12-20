@@ -56,6 +56,11 @@ def parse_args(argv=None):
     parser.add_argument("--host", default="localhost")
     parser.add_argument("--mqtt-port", type=int, default=1883)
     parser.add_argument("--confirm-method", choices=("button", "lid"), default="button")
+    parser.add_argument(
+        "--navigator", action="store_true",
+        help="drive the car through the navigator (motion commands) instead of letting "
+             "the robot drive itself; without --mqtt the simulated car is the FakeCar",
+    )
     parser.add_argument("--add-schedule", type=parse_schedule)
     parser.add_argument("--dashboard", action="store_true")
     parser.add_argument("--port", type=int, default=5000)
@@ -71,6 +76,9 @@ def parse_args(argv=None):
             "running on the real clock so doses go out at their scheduled times."
         )
         args.speed = 1.0
+    if args.navigator and args.mqtt and args.sim:
+        parser.error("--navigator with --mqtt --sim is not supported yet: run the Webots car, "
+                     "or leave out --mqtt to use the in-process FakeCar")
     for name in ("confirm_prob", "obstacle_prob", "load_fail_prob"):
         if not 0 <= getattr(args, name) <= 1:
             parser.error(f"--{name.replace('_', '-')} must be between 0 and 1")
@@ -122,6 +130,7 @@ def run(argv=None):
         broadcaster=broadcaster,
         devices=devices,
         verbose=True,
+        navigator=args.navigator,
         **sim_kwargs,
     )
 

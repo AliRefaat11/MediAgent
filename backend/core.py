@@ -235,8 +235,9 @@ class Broadcaster:
 
 
 class Context:
-    def __init__(self, clock, bus, db, config):
+    def __init__(self, clock, bus, db, config, navigator=None):
         self.clock = clock
         self.bus = bus
         self.db = db
         self.config = config
+        self.navigator = navigator   # backend.navigator.Navigator, or None
