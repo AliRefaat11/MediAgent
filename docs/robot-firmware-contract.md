@@ -106,10 +106,12 @@ at 1 m and 8 dB lost per wall until the real band is calibrated.
 - New failure reasons on `agents/failure`: `patient_not_found` (the search ran
   out of time; search limit about 30 minutes *(not decided)*), `motion_timeout`
   (the car did not answer a move), `navigator_error` (the laptop navigation
-  code failed).
+  code failed), `dock_failed` (could not reverse into the dock) and
+  `car_code_mismatch` (the car's `code` in `robot/state` is not the one the
+  laptop expects).
 - The laptop also has `navigator/event` (`arrived`, `not_found`, `docked`,
-  `failed`), used only between the navigator and the Delivery Agent. The car
-  never sends or reads it.
+  `failed`, `mapped`), used only between the navigator and the Delivery Agent.
+  The car never sends or reads it.
 - `dispenser/status` `error` values: `jam`, `slot_empty`, `robot_not_docked`
   *(name not decided: `robot_not_docked` or `no_robot`)*, `sensor_fault`,
   `double_drop`.

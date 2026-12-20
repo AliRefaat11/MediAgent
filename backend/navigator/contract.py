@@ -54,7 +54,8 @@ NAV_ARRIVED = "arrived"        # parked next to the patient
 NAV_NOT_FOUND = "not_found"    # searched everywhere, no patient
 NAV_DOCKED = "docked"          # back on the dock
 NAV_FAILED = "failed"          # could not carry on; carries "reason"
-NAV_EVENTS = (NAV_ARRIVED, NAV_NOT_FOUND, NAV_DOCKED, NAV_FAILED)
+NAV_MAPPED = "mapped"          # a mapping run (Stage 1) finished; carries "summary"
+NAV_EVENTS = (NAV_ARRIVED, NAV_NOT_FOUND, NAV_DOCKED, NAV_FAILED, NAV_MAPPED)
 
 # ---------------------------------------------------------- robot/motion
 
@@ -132,7 +133,9 @@ CAMERA_CAPTURE_HI = "/capture_hi"    # 800 x 600 JPEG still, for faces, on reque
 PATIENT_NOT_FOUND = "patient_not_found"
 MOTION_TIMEOUT = "motion_timeout"       # the car did not answer a move in time
 NAVIGATOR_ERROR = "navigator_error"     # a bug or crash in the laptop navigation code
-FAILURE_REASONS = (PATIENT_NOT_FOUND, MOTION_TIMEOUT, NAVIGATOR_ERROR)
+DOCK_FAILED = "dock_failed"             # could not line up with the dock and reverse in
+CAR_CODE_MISMATCH = "car_code_mismatch"  # the car runs other code than the laptop expects
+FAILURE_REASONS = (PATIENT_NOT_FOUND, MOTION_TIMEOUT, NAVIGATOR_ERROR, DOCK_FAILED, CAR_CODE_MISMATCH)
 
 # dispenser/status "error" values (gap G9). "jam" and "slot_empty" exist today.
 DISPENSER_JAM = "jam"

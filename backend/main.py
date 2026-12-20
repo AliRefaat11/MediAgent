@@ -61,6 +61,11 @@ def parse_args(argv=None):
         help="drive the car through the navigator (motion commands) instead of letting "
              "the robot drive itself; without --mqtt the simulated car is the FakeCar",
     )
+    parser.add_argument(
+        "--search", action="store_true",
+        help="with --navigator --mqtt: run the real map-and-face search (needs a map from "
+             "Stage 1 in backend/navigator/data/maps and the vision models)",
+    )
     parser.add_argument("--add-schedule", type=parse_schedule)
     parser.add_argument("--dashboard", action="store_true")
     parser.add_argument("--port", type=int, default=5000)
@@ -79,10 +84,18 @@ def parse_args(argv=None):
     if args.navigator and args.mqtt and args.sim:
         parser.error("--navigator with --mqtt --sim is not supported yet: run the Webots car, "
                      "or leave out --mqtt to use the in-process FakeCar")
+    if args.search and not (args.navigator and args.mqtt and not args.sim):
+        parser.error("--search needs --navigator --mqtt with a real or Webots car")
     for name in ("confirm_prob", "obstacle_prob", "load_fail_prob"):
         if not 0 <= getattr(args, name) <= 1:
             parser.error(f"--{name.replace('_', '-')} must be between 0 and 1")
     return args
+
+def search_navigator(ctx):
+    from backend.navigator import DeliveryPlan, Navigator
+
+    return Navigator(ctx, plan=DeliveryPlan())
+
 
 def run(argv=None):
     args = parse_args(argv)
@@ -130,7 +143,7 @@ def run(argv=None):
         broadcaster=broadcaster,
         devices=devices,
         verbose=True,
-        navigator=args.navigator,
+        navigator=search_navigator if args.search else args.navigator,
         **sim_kwargs,
     )
 

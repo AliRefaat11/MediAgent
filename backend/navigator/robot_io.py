@@ -8,6 +8,7 @@ the worker is safe because both bus types only queue the message.
 from __future__ import annotations
 
 import math
+import queue
 import threading
 import time
 import uuid
@@ -33,9 +34,15 @@ class RobotIO:
         self.odom = None         # (x, y, heading_rad)
         self.state = None        # last robot/state payload
         self.dose_id = None      # stamped on every message the navigator sends
+        self.sonar = queue.Queue()   # (angle rad, metres, pose at that time)
+        self.band = queue.Queue()    # (rssi dBm, pose at that time)
+        self.sonar_ahead = None      # last straight-ahead reading (m) and its wall time
+        self.sonar_ahead_t = 0.0
         bus.subscribe(c.ROBOT_EVENT, self._on_event)
         bus.subscribe(c.ROBOT_ODOM, self._on_odom)
         bus.subscribe(c.ROBOT_STATE, self._on_state)
+        bus.subscribe(c.ROBOT_SONAR, self._on_sonar)
+        bus.subscribe(c.ROBOT_BAND, self._on_band)
 
     # ------------------------------------------------ main thread (bus pump)
 
@@ -57,6 +64,48 @@ class RobotIO:
     def _on_state(self, message):
         with self._lock:
             self.state = message
+
+    def _on_sonar(self, message):
+        try:
+            angle_deg, metres = float(message["angle_deg"]), float(message["cm"]) / 100.0
+        except (KeyError, TypeError, ValueError):
+            return
+        with self._lock:
+            pose = self.odom
+            if pose is None:
+                return
+            if abs(angle_deg) < 1:
+                self.sonar_ahead, self.sonar_ahead_t = metres, time.time()
+        self.sonar.put((math.radians(angle_deg), metres, pose))
+
+    def _on_band(self, message):
+        with self._lock:
+            pose = self.odom
+        if pose is not None and "rssi" in message:
+            try:
+                self.band.put((float(message["rssi"]), pose))
+            except (TypeError, ValueError):
+                pass
+
+    def fresh_sonar_ahead(self, since, timeout=1.5):
+        """The first straight-ahead sonar reading taken after wall time ``since``, or None."""
+        limit = time.time() + timeout
+        with self._lock:
+            while time.time() < limit:
+                if self.sonar_ahead_t > since + 0.05:
+                    return self.sonar_ahead
+                self._lock.wait(self.poll_s)
+        return None
+
+    def wait_ready(self, timeout=15):
+        """True once the car has sent its position and a heartbeat that is not OFFLINE."""
+        limit = time.monotonic() + timeout
+        with self._lock:
+            while time.monotonic() < limit:
+                if self.odom and self.state and self.state.get("state") != "OFFLINE":
+                    return True
+                self._lock.wait(self.poll_s)
+        return False
 
     # ------------------------------------------------------ worker thread
 

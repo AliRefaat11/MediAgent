@@ -1,3 +1,6 @@
 Flask
 paho-mqtt
 pytest
+numpy
+pillow
+# for the real search (--search) also: opencv-python, torch, ultralytics, onnxruntime

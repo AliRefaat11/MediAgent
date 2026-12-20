@@ -9,3 +9,6 @@ __pycache__/
 *.db
 *.sqlite3
 dashboard/static/uploads/patients/*
+
+# navigator data: home maps, patient photos, delivery pictures, AI models (private or large)
+backend/navigator/data/
