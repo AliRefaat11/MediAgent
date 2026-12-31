@@ -12,3 +12,7 @@ dashboard/static/uploads/patients/*
 
 # navigator data: home maps, patient photos, delivery pictures, AI models (private or large)
 backend/navigator/data/
+
+# Wi-Fi name and password for the ESP32 programs
+secrets.h
+firmware/tests/build/
