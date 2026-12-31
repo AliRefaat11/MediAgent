@@ -29,6 +29,21 @@ const REASON_LABEL = {
   car_code_mismatch: "The car is running different software than expected",
   motion_timeout: "The car stopped answering",
   navigator_error: "Navigation error on the laptop",
+  emergency_stop: "The car was stopped",
+  path_blocked: "Something is blocking the car's way",
+  robot_unavailable: "The car was not ready",
+  robot_offline: "The car went offline",
+  dispenser_offline: "The dispenser is offline",
+  slot_empty: "Dispenser slot empty",
+  load_failed: "The dispenser could not load the pill",
+  no_robot: "The car was not on the dock",
+  bad_slot: "The dispenser does not have this slot",
+  double_drop: "Two pills may have dropped: check the cup",
+  stray_pill: "A pill dropped at the wrong moment: check the cup",
+  car_left: "The car left while the pill was dropping",
+  interrupted: "The dispenser lost power while loading: check the cup",
+  check_cup: "Check the cup, then press the dispenser's button",
+  sensor_fault: "A dispenser sensor is not working",
 };
 
 const DAY_SHORT = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
@@ -134,6 +149,7 @@ function switchTab(tabId) {
   $$(".tab-panel").forEach((panel) => {
     panel.hidden = panel.id !== tab.getAttribute("aria-controls");
   });
+  if (tabId !== "tab-home") stopCamera();
 }
 
 function initTabs() {
@@ -320,71 +336,433 @@ function renderState(snapshot) {
   const estopBtn = $("#btn-estop");
   const releaseBtn = $("#btn-release-estop");
   if (estopBtn && releaseBtn) {
-    const isStopped = state === "ESTOP" || state === "EMERGENCY_STOP";
+    const isStopped = Boolean(lastSnapshot.robot_held) || state === "EMERGENCY_STOP";
     estopBtn.hidden = isStopped;
     releaseBtn.hidden = !isStopped;
   }
 
-  renderSlots(snapshot.slots || []);
+  renderSlots(lastSnapshot.slots || []);
+  renderMapping(lastSnapshot.mapping);
   renderPatient(snapshot);
   renderCycle(snapshot);
   if (snapshot.notifications) ingestNotifications(snapshot.notifications);
 }
 
 function renderSlots(slots) {
+  renderSlotPicker(slots);
   const grid = $("#slot-grid");
+  if (!grid) return;
+  // Built once: the state arrives every second and must not wipe a number that is being typed.
+  const key = slots.map((s) => s.slot).join();
+  if (grid.dataset.key !== key) {
+    grid.dataset.key = key;
+    grid.replaceChildren(...slots.map(slotCard));
+  }
+  for (const s of slots) {
+    const card = $(`#slot-card-${s.slot}`);
+    const count = s.count;
+    card.classList.toggle("is-assigned", Boolean(s.medication));
+    setText($(".slot-med", card), s.medication || "No medicine scheduled");
+    let note = "Pill count not entered yet";
+    if (!s.in_dispenser) note = "The dispenser does not have this slot. Move this medicine to another slot.";
+    else if (count === 0) note = "Empty: refill this slot";
+    else if (count !== null) note = `${count} ${count === 1 ? "pill" : "pills"} left`;
+    const meta = $(".slot-meta", card);
+    setText(meta, note);
+    meta.dataset.tone = !s.in_dispenser || count === 0 ? "bad" : count !== null && count <= 3 ? "warn" : "";
+    const input = $("input", card);
+    if (input && !input.dataset.typed) input.value = count ?? "";
+  }
+}
+
+function slotCard(s) {
+  const card = el(
+    "div",
+    { class: "slot-card", id: `slot-card-${s.slot}` },
+    el("span", { class: "slot-num" }, `Slot ${s.slot}`),
+    el("div", { class: "slot-med" }),
+    el("div", { class: "slot-meta" })
+  );
+  if (!s.in_dispenser) return card;
+  const input = el("input", {
+    id: `slot-count-${s.slot}`, type: "number", min: 0, max: 99, step: 1, inputmode: "numeric", autocomplete: "off",
+  });
+  const status = el("p", { class: "form-status", role: "status" });
+  input.addEventListener("input", () => {
+    input.dataset.typed = "1";
+    setText(status, "");
+  });
+  const save = async (event) => {
+    event.preventDefault();
+    try {
+      const res = await api(`/slots/${s.slot}/count`, { method: "PUT", json: { count: input.value } });
+      delete input.dataset.typed;
+      if (res.slots) lastSnapshot = { ...lastSnapshot, slots: res.slots };
+      renderSlots(lastSnapshot.slots);
+      status.dataset.tone = "";
+      setText(status, "Saved");
+    } catch (err) {
+      status.dataset.tone = "bad";
+      setText(status, errorText(err));
+    }
+  };
+  card.append(
+    el(
+      "form",
+      { class: "slot-count", novalidate: true, onsubmit: save },
+      el("label", { for: input.id }, "Pills in slot"),
+      input,
+      el("button", { type: "submit", class: "btn btn-secondary btn-tiny" }, "Save")
+    ),
+    status
+  );
+  return card;
+}
+
+function renderSlotPicker(slots) {
   const picker = $("#slot-picker-buttons");
-  if (grid) {
-    grid.replaceChildren();
-    const items = slots.length
-      ? slots
-      : [1, 2, 3, 4].map((n) => ({ slot: n, medication: null, count: 0 }));
+  const real = slots.filter((s) => s.in_dispenser);
+  if (!picker || picker.children.length === real.length) return;
+  picker.replaceChildren(
+    ...real.map((s) =>
+      el(
+        "button",
+        { type: "button", class: "slot-pick-btn", onclick: () => ($("#f-slot").value = String(s.slot)) },
+        `Slot ${s.slot}`
+      )
+    )
+  );
+}
 
-    for (const s of items) {
-      const assigned = Boolean(s.medication);
-      grid.append(
-        el(
-          "div",
-          { class: `slot-card ${assigned ? "is-assigned" : ""}` },
-          el(
-            "div",
-            { class: "slot-card-top" },
-            el("span", { class: "slot-num" }, `Slot ${s.slot}`),
-            el(
-              "button",
-              {
-                type: "button",
-                class: "btn btn-tiny",
-                onclick: () => api("/sim/dispenser/refill", { method: "POST", json: { slot: s.slot } }),
-              },
-              "Refill"
-            )
-          ),
-          el("div", { class: "slot-med" }, s.medication || "Empty / unassigned"),
-          el("div", { class: "slot-meta" }, assigned ? `${s.count ?? 1} dose(s) ready` : "Available")
-        )
-      );
-    }
-  }
+function errorText(err) {
+  return Object.values(err.errors || {}).join(" ") || "The laptop did not answer. Try again.";
+}
 
-  if (picker && picker.children.length === 0) {
-    for (let n = 1; n <= 4; n++) {
-      picker.append(
-        el(
-          "button",
-          {
-            type: "button",
-            class: "slot-pick-btn",
-            onclick: () => {
-              const input = $("#f-slot");
-              if (input) input.value = String(n);
-            },
-          },
-          `Slot ${n}`
-        )
-      );
-    }
+// ---------------------------------------------------------------- home map
+
+let homeMap = null;       // the finished map and its rooms
+let mapState = null;      // what the car was doing at the last update
+let liveMapAt = 0;
+
+function renderMapping(mapping) {
+  if (!mapping || !$("#map-status")) return;
+  const running = mapping.state === "running";
+  const button = $("#map-start");
+  button.disabled = running || Boolean(mapping.blocker);
+  setText($("span", button), running ? "Mapping" : homeMap ? "Map Again" : "Start Mapping");
+
+  const messages = {
+    running: `The car is mapping the home. Started at ${formatTime(mapping.since, false)}. Keep doors open and the floor clear. Doses wait until it is back.`,
+    done: mapping.docked
+      ? "The map is ready and the car is back on its dock."
+      : "The map is ready, but the car could not get back onto its dock. Put it back by hand.",
+    failed: `Mapping did not finish: ${reasonText(mapping.reason) || "unknown problem"}. Put the car back on its dock.`,
+    stopped: "Mapping was stopped before it finished.",
+  };
+  const parts = [messages[mapping.state]];
+  if (!running) parts.push(mapping.blocker || (mapping.state === "idle" ? "The car is ready to map the home." : ""));
+  const status = $("#map-status");
+  setText(status, parts.filter(Boolean).join(" "));
+  status.dataset.tone = mapping.state === "failed" ? "bad" : mapping.state === "done" ? "good" : "";
+
+  if (mapState !== null && mapState !== mapping.state && !running) loadMap();
+  if (mapState !== mapping.state && running) showLiveMap();
+  mapState = mapping.state;
+  if (running && Date.now() - liveMapAt > 5000 && !$("#panel-home").hidden) loadLiveMap();
+}
+
+function showLiveMap() {
+  pickTool(null);
+  $("#map-tools").hidden = true;
+  setText("#map-tool-status", "");
+  $("#room-form").hidden = true;
+  $("#map-marks").replaceChildren();
+  $("#map-layout").hidden = true;      // until the car's first look around
+}
+
+async function loadLiveMap() {
+  liveMapAt = Date.now();
+  const picture = new Image();
+  picture.src = `/map/picture?live=${lastSnapshot.mapping.since}&t=${liveMapAt}`;
+  try {
+    await picture.decode();
+  } catch {
+    return;                            // no picture yet
   }
+  if (mapState !== "running") return;
+  $("#map-picture").src = picture.src;
+  setText("#map-caption", "Being mapped now. White is floor, dark blue is walls and furniture.");
+  $("#map-layout").hidden = false;
+}
+
+async function loadMap() {
+  if (!$("#map-layout")) return;
+  try {
+    const data = await api("/map");
+    homeMap = data.exists ? data : null;
+  } catch (err) {
+    console.error("Failed to load the map", err);
+    return;
+  }
+  if (mapState === "running") return;
+  $("#map-layout").hidden = !homeMap;
+  if (homeMap) {
+    $("#map-picture").src = `/map/picture?v=${homeMap.version}`;
+    const made = new Date(homeMap.mapped_ts * 1000);
+    setText("#map-caption", `Mapped on ${made.toLocaleDateString()} at ${formatTime(homeMap.mapped_ts, false)}. The dark dot is the car's dock.`);
+    renderRooms();
+  }
+  if (lastSnapshot) renderMapping(lastSnapshot.mapping);
+}
+
+function renderRooms() {
+  $("#room-form").hidden = false;
+  $("#map-tools").hidden = false;
+  $("#map-undo").disabled = $("#map-reset").disabled = !homeMap.edits;
+  $("#map-straight").setAttribute("aria-pressed", String(homeMap.straight));
+  const marks = homeMap.rooms.map((room) =>
+    el(
+      "span",
+      { class: "map-mark", id: `map-mark-${room.id}`, style: `left:${room.left_pct}%;top:${room.top_pct}%` },
+      el("b", {}, String(room.number)),
+      el("span", {}, room.name)
+    )
+  );
+  marks.push(el("span", { class: "map-dock", style: `left:${homeMap.dock.left_pct}%;top:${homeMap.dock.top_pct}%` }));
+  $("#map-marks").replaceChildren(...marks);
+
+  $("#room-list").replaceChildren(
+    ...homeMap.rooms.map((room) => {
+      const input = el("input", {
+        id: `room-name-${room.id}`, value: room.name, maxlength: 40, list: "room-ideas",
+        autocomplete: "off", placeholder: "Name this room",
+      });
+      input.dataset.id = room.id;
+      input.addEventListener("input", () => {
+        setText($(`#map-mark-${room.id} span`), input.value);
+        setText("#room-status", "");
+      });
+      return el(
+        "li",
+        {},
+        el("label", { for: input.id, class: "room-number", style: `background:${room.colour}`, "aria-label": `Room ${room.number}` }, String(room.number)),
+        input,
+        el("span", { class: "muted room-note" }, `${room.area_m2} m² · ${room.confirmed ? "saved" : room.name ? "not checked yet" : "no name"}`)
+      );
+    })
+  );
+  if (!homeMap.rooms.length) $("#room-list").append(el("li", { class: "empty" }, "No separate rooms were found."));
+}
+
+// Correcting the map: split a room with a line, join two rooms, straight walls.
+
+let mapTool = null;       // "split" | "join" | null
+let mapPoints = [];
+
+const TOOL_HELP = {
+  split: "Drag a line across the room, from one wall to the other, where the two rooms should part.",
+  join: "Tap the two rooms that are really one. The first one keeps its name.",
+};
+
+function toolStatus(text, tone = "") {
+  $("#map-tool-status").dataset.tone = tone;
+  setText("#map-tool-status", text);
+}
+
+function pickTool(tool) {
+  mapTool = tool;
+  mapPoints = [];
+  $("#map-drawing line").setAttribute("hidden", "");
+  $("#map-frame").classList.toggle("is-editing", Boolean(tool));
+  $$("#map-tools [data-tool]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.tool === tool)));
+  toolStatus(TOOL_HELP[tool] || "");
+}
+
+function mapPoint(event) {
+  const box = $("#map-picture").getBoundingClientRect();
+  const pct = (value, size) => Math.min(100, Math.max(0, (100 * value) / size));
+  return [pct(event.clientX - box.left, box.width), pct(event.clientY - box.top, box.height)];
+}
+
+function drawMapLine(a, b) {
+  const line = $("#map-drawing line");
+  line.removeAttribute("hidden");
+  Object.entries({ x1: a[0], y1: a[1], x2: b[0], y2: b[1] }).forEach(([k, v]) => line.setAttribute(k, v));
+}
+
+async function editMap(change, done) {
+  // names typed but not saved yet stay in their boxes
+  const typed = $$("#room-list input").filter((i) => i.value !== i.defaultValue).map((i) => [i.id, i.value]);
+  try {
+    homeMap = await api("/map/edits", { method: "POST", json: { stamp: homeMap.stamp, ...change } });
+    $("#map-picture").src = `/map/picture?v=${homeMap.version}`;
+    renderRooms();
+    for (const [id, value] of typed) {
+      const input = $(`#${id}`);
+      if (!input) continue;
+      input.value = value;
+      input.dispatchEvent(new Event("input"));
+    }
+    pickTool(null);
+    toolStatus(done);
+  } catch (err) {
+    if (err.status === 409) await loadMap();
+    pickTool(mapTool);                 // try the same thing again
+    toolStatus(errorText(err), "bad");
+  }
+}
+
+function initMapTools() {
+  const frame = $("#map-frame");
+  $$("#map-tools [data-tool]").forEach((b) =>
+    b.addEventListener("click", () => pickTool(mapTool === b.dataset.tool ? null : b.dataset.tool))
+  );
+  $("#map-straight").addEventListener("click", () =>
+    editMap({ action: "straight", on: !homeMap.straight }, homeMap.straight ? "Showing the map as the car measured it." : "Walls straightened.")
+  );
+  $("#map-undo").addEventListener("click", () => editMap({ action: "undo" }, "Last change undone."));
+  $("#map-reset").addEventListener("click", () => {
+    if (window.confirm("Remove every split and join, and go back to the rooms the car found?")) {
+      editMap({ action: "reset" }, "Back to the rooms the car found.");
+    }
+  });
+  frame.addEventListener("pointerdown", (e) => {
+    if (!mapTool || !e.isPrimary) return;
+    e.preventDefault();
+    if (mapTool === "split") {
+      frame.setPointerCapture(e.pointerId);
+      mapPoints = [mapPoint(e)];
+      return;
+    }
+    mapPoints.push(mapPoint(e));
+    if (mapPoints.length === 1) toolStatus("Now tap the second room.");
+    else if (mapPoints.length === 2) editMap({ action: "join", points: mapPoints }, "Rooms joined.");
+  });
+  frame.addEventListener("pointermove", (e) => {
+    if (mapTool === "split" && mapPoints.length === 1) drawMapLine(mapPoints[0], mapPoint(e));
+  });
+  frame.addEventListener("pointerup", (e) => {
+    if (mapTool !== "split" || mapPoints.length !== 1) return;
+    mapPoints.push(mapPoint(e));
+    editMap({ action: "split", points: mapPoints }, "Room split. Name the new room, then save.");
+  });
+  frame.addEventListener("pointercancel", () => mapTool && pickTool(mapTool));
+}
+
+async function saveRooms(event) {
+  event.preventDefault();
+  const button = $("#room-save");
+  const status = $("#room-status");
+  button.disabled = true;
+  try {
+    const rooms = $$("#room-list input").map((input) => ({ id: Number(input.dataset.id), name: input.value }));
+    homeMap = await api("/map/rooms", { method: "PUT", json: { stamp: homeMap.stamp, rooms } });
+    renderRooms();
+    status.dataset.tone = "";
+    setText(status, "Room names saved");
+  } catch (err) {
+    if (err.status === 409) await loadMap();
+    status.dataset.tone = "bad";
+    setText(status, errorText(err));
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function startMapping() {
+  if (!window.confirm("Send the car to map the whole home? It can take up to 40 minutes, and doses that become due wait until it is back.")) return;
+  $("#map-start").disabled = true;
+  try {
+    await api("/mapping/start", { method: "POST" });
+  } catch (err) {
+    setText("#map-status", errorText(err));
+    $("#map-status").dataset.tone = "bad";
+    $("#map-start").disabled = false;
+  }
+}
+
+// ----------------------------------------------------------------- camera
+// One picture after another, only while the caregiver is watching.
+
+const camera = { watching: 0, url: null };
+
+async function watchCamera() {
+  const run = Date.now();
+  camera.watching = run;
+  const picture = $("#camera-picture");
+  $("#camera-toggle").setAttribute("aria-pressed", "true");
+  setText("#camera-toggle", "Stop Watching");
+  $("#camera-frame").hidden = false;
+  setText("#camera-status", "Connecting to the car's camera");
+  while (camera.watching === run) {
+    let wait = 60;
+    try {
+      const reply = await fetch("/camera/picture");
+      if (!reply.ok) throw new Error(reply.status);
+      const url = URL.createObjectURL(await reply.blob());
+      if (camera.watching !== run) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      picture.src = url;
+      await picture.decode();
+      if (camera.url) URL.revokeObjectURL(camera.url);
+      camera.url = url;
+      picture.hidden = false;
+      $("#camera-live").hidden = false;
+      setText("#camera-status", "Showing the car's camera now.");
+    } catch {
+      if (camera.watching !== run) return;
+      picture.hidden = true;
+      $("#camera-live").hidden = true;
+      setText("#camera-status", "The car's camera does not answer. Check that it has power and is on the same Wi-Fi. Trying again.");
+      wait = 2000;
+    }
+    await new Promise((done) => setTimeout(done, wait));
+  }
+}
+
+function stopCamera() {
+  if (!camera.watching) return;
+  camera.watching = 0;
+  $("#camera-toggle").setAttribute("aria-pressed", "false");
+  setText("#camera-toggle", "Watch Camera");
+  $("#camera-frame").hidden = true;
+  $("#camera-picture").hidden = true;
+  $("#camera-live").hidden = true;
+  setText("#camera-status", "The camera is off. Press Watch Camera to see what the car sees.");
+}
+
+function initHome() {
+  if (!$("#panel-home")) return;
+  $("#map-start").addEventListener("click", startMapping);
+  $("#room-form").addEventListener("submit", saveRooms);
+  initMapTools();
+  $("#camera-toggle").addEventListener("click", () => (camera.watching ? stopCamera() : watchCamera()));
+  document.addEventListener("visibilitychange", () => document.hidden && stopCamera());
+  loadMap();
+}
+
+// ---------------------------------------------------------- stop & release
+
+async function carCommand(action, done) {
+  const status = $("#car-status");
+  try {
+    await api(`/robot/${action}`, { method: "POST" });
+    setText(status, done);
+  } catch (err) {
+    setText(status, errorText(err));
+  }
+}
+
+function initStopButtons() {
+  $("#btn-estop")?.addEventListener("click", () =>
+    carCommand("stop", "Stop sent. The car stays where it is until you release it.")
+  );
+  $("#btn-release-estop")?.addEventListener("click", () => {
+    if (!window.confirm("Release the car? Put it back on its dock first and check that nothing is in its way.")) return;
+    carCommand("release", "Car released.");
+  });
 }
 
 // ------------------------------------------------- alerts with sound
@@ -672,6 +1050,13 @@ function initScheduleForm() {
       days: $$('input[name="days"]:checked', form).map((b) => b.value),
       enabled: $("#f-enabled").checked,
     };
+
+    const real = (lastSnapshot?.slots || []).filter((s) => s.in_dispenser).length;
+    if (real && Number(body.slot) > real) {
+      errBox.textContent = `The dispenser has slots 1 to ${real}.`;
+      errBox.hidden = false;
+      return;
+    }
 
     const submit = $("#form-submit");
     submit.disabled = true;
@@ -1048,14 +1433,6 @@ function initControls() {
     });
   });
 
-  $$(".js-sim").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const { device, action } = btn.dataset;
-      await api(`/sim/${device}/${action}`, { method: "POST" });
-      $$(".js-sim-status").forEach((n) => setText(n, `Sent: ${btn.textContent.trim()}`));
-    });
-  });
-
   // the patient and caregiver pages ring: sound is always on
   if ($("#patient-card") || $("#escalation-banner")) patientAlarm.init();
 
@@ -1081,6 +1458,8 @@ function initControls() {
   initScheduleForm();
   initHistoryFilters();
   initControls();
+  initStopButtons();
+  initHome();
   initNotificationPopup();
 
   await Promise.all([loadPatientProfile(), loadSchedules(), loadDoses()]);

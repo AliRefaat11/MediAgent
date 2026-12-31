@@ -20,10 +20,10 @@
       <span>Sound</span>
     </label>
     <button class="btn btn-hero-outline btn-small js-trigger" type="button">{{ icon("play") }} <span>Test Dose</span></button>
-    <button id="btn-estop" class="btn btn-crimson btn-small js-sim" data-device="robot" data-action="estop" type="button">{{ icon("alert") }} <span>Stop</span></button>
-    <button id="btn-release-estop" class="btn btn-hero-outline btn-small js-sim" data-device="robot" data-action="release_estop" type="button" hidden><span>Resume</span></button>
+    <button id="btn-estop" class="btn btn-crimson btn-small" type="button">{{ icon("alert") }} <span>Stop Car</span></button>
+    <button id="btn-release-estop" class="btn btn-crimson btn-small" type="button" hidden>{{ icon("check") }} <span>Release Car</span></button>
   </div>
-  <p class="form-status hero-status js-trigger-status js-sim-status" role="status"></p>
+  <p class="form-status hero-status js-trigger-status" id="car-status" role="status"></p>
 </header>
 
 <section id="escalation-banner" class="escalation-banner" role="alert" hidden>
@@ -122,7 +122,8 @@
         <h2 id="slots-heading" class="card-title">{{ icon("pill") }} <span>Dispenser Slots</span></h2>
         <button type="button" class="btn btn-secondary btn-tiny" id="jump-to-schedules">Configure</button>
       </div>
-      <div id="slot-grid" class="slot-grid" aria-live="polite"></div>
+      <p class="muted slot-help">Type how many pills are in each slot after you fill it. The count goes down by one with every dose. The dispenser cannot count pills itself, so check it now and then.</p>
+      <div id="slot-grid" class="slot-grid"></div>
     </section>
 
     <!-- Row 3: Upcoming Doses -->
@@ -134,6 +135,59 @@
     </section>
   </div>
   <ul id="event-log" hidden></ul>
+</section>
+
+<!-- Tab: Home map & camera -->
+<section id="panel-home" class="tab-panel" role="tabpanel" aria-labelledby="tab-home" tabindex="0" hidden>
+  <div class="stack-rows">
+    <section class="card" aria-labelledby="map-heading">
+      <div class="card-head">
+        <h2 id="map-heading" class="card-title">{{ icon("map") }} <span>Home Map</span></h2>
+        <button id="map-start" class="btn btn-primary btn-small" type="button" disabled>{{ icon("play") }} <span>Start Mapping</span></button>
+      </div>
+      <p id="map-status" class="cycle-status" role="status">Checking the car</p>
+      <div id="map-layout" class="map-layout" hidden>
+        <figure class="map-figure">
+          <div id="map-tools" class="map-tools" role="group" aria-label="Correct the map">
+            <button type="button" class="btn btn-secondary btn-tiny" data-tool="split" aria-pressed="false">Split a Room</button>
+            <button type="button" class="btn btn-secondary btn-tiny" data-tool="join" aria-pressed="false">Join Rooms</button>
+            <button type="button" class="btn btn-secondary btn-tiny" id="map-straight" aria-pressed="false">Straight Walls</button>
+            <button type="button" class="btn btn-ghost btn-tiny" id="map-undo" disabled>Undo</button>
+            <button type="button" class="btn btn-ghost btn-tiny" id="map-reset" disabled>Start Over</button>
+          </div>
+          <p id="map-tool-status" class="form-status" role="status"></p>
+          <div class="map-frame" id="map-frame">
+            <img id="map-picture" alt="Map of the home, seen from above" draggable="false">
+            <svg id="map-drawing" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line hidden vector-effect="non-scaling-stroke"/></svg>
+            <div id="map-marks" aria-hidden="true"></div>
+          </div>
+          <figcaption id="map-caption" class="muted"></figcaption>
+        </figure>
+        <form id="room-form" class="room-form" novalidate>
+          <h3>Room names</h3>
+          <p class="muted">The car guesses these names from the furniture it saw, and it can be wrong. Correct them, then save.</p>
+          <ol id="room-list" class="room-list"></ol>
+          <datalist id="room-ideas">
+            {% for name in ["Bedroom", "Living room", "Kitchen", "Bathroom", "Hallway", "Dining room", "Guest room", "Office"] %}<option value="{{ name }}"></option>{% endfor %}
+          </datalist>
+          <button id="room-save" class="btn btn-primary btn-small" type="submit">Save Names</button>
+          <p id="room-status" class="form-status" role="status"></p>
+        </form>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="camera-heading">
+      <div class="card-head">
+        <h2 id="camera-heading" class="card-title">{{ icon("monitor") }} <span>Car Camera</span></h2>
+        <button id="camera-toggle" class="btn btn-primary btn-small" type="button" aria-pressed="false">Watch Camera</button>
+      </div>
+      <div id="camera-frame" class="camera-frame" hidden>
+        <img id="camera-picture" alt="Live picture from the car's camera" hidden>
+        <span id="camera-live" class="camera-live" hidden>Live</span>
+      </div>
+      <p id="camera-status" class="muted" role="status">The camera is off. Press Watch Camera to see what the car sees.</p>
+    </section>
+  </div>
 </section>
 
 <!-- Tab 2: Schedules & Slots (Classic Single-Patient Form) -->
@@ -154,8 +208,8 @@
             <input id="f-time" name="time_hhmm" type="time" required>
           </div>
           <div class="field">
-            <label for="f-slot">Slot (1–4)</label>
-            <input id="f-slot" name="slot" type="number" min="1" max="4" step="1" inputmode="numeric" placeholder="1" required>
+            <label for="f-slot">Slot (1–2)</label>
+            <input id="f-slot" name="slot" type="number" min="1" max="2" step="1" inputmode="numeric" placeholder="1" required>
           </div>
         </div>
 
