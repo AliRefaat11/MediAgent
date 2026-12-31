@@ -18,7 +18,11 @@ from backend.core import Broadcaster, Context, Endpoint, LocalBus
 from backend.protocol import (
     ARRIVED,
     CAREGIVER_ACK,
+    CMD_REFILL,
+    CMD_RELEASE,
     DASHBOARD,
+    INFO,
+    WARNING,
     DELIVERY_STARTED,
     DISPENSER_COMMAND,
     DISPENSER_STATE,
@@ -42,7 +46,8 @@ from backend.protocol import (
     RESEND,
 )
 from backend.simulator import SimDevices
-from backend.validation import ValidationError, validate_schedule
+from backend.navigator.contract import NAV_FAILED, NAV_MAPPED, NAVIGATOR_EVENT
+from backend.validation import ValidationError, validate_pill_count, validate_schedule
 
 NOTIFICATION_LIMIT = 50
 HEARTBEAT_TOPICS = (ROBOT_STATE, DISPENSER_STATE)
@@ -109,6 +114,7 @@ class Runtime:
             EscalationAgent(self.ctx),
         ]
         self.scheduler = self.agents[0]
+        self.delivery = self.agents[1]
         self.escalation = self.agents[3]
         self.out = Endpoint(self.bus, clock, DASHBOARD)
         if devices is None:
@@ -138,7 +144,13 @@ class Runtime:
             "next_dose": None,
             "notifications": notifications,
             "now": clock.now(),
+            "robot_held": False,
+            "slots": db.slot_overview(connection, range(1, config.dispenser_slots + 1)),
+            # state: idle | running | done | failed | stopped; blocker: why it cannot start now
+            "mapping": {"state": "idle", "since": None, "reason": None, "docked": None, "blocker": None},
         }
+        self._map_ended = clock.now()
+        self._pill_taken = None      # the last dose whose pill was taken off the count
         self._last_broadcast = None
         self._last_broadcast_wall = 0.0
         self._last_refresh = None
@@ -163,6 +175,7 @@ class Runtime:
             SCHEDULE_CHANGED,
             CAREGIVER_DECISION,
             RESEND,
+            NAVIGATOR_EVENT,
         ):
             self.bus.subscribe(topic, lambda payload, topic=topic: self._on_message(topic, payload))
 
@@ -209,6 +222,8 @@ class Runtime:
             "queued": len(due),
             "next_dose": dict(upcoming) if upcoming else None,
             "now": now,
+            "slots": db.slot_overview(self.connection, range(1, self.config.dispenser_slots + 1)),
+            "mapping": self._mapping_status(now),
         }
         timeout = self.config.robot_timeout
         if self._robot_seen is None or now - self._robot_seen > timeout:
@@ -239,7 +254,7 @@ class Runtime:
         important = any(
             self.snapshot.get(key) != previous.get(key)
             for key in ("robot_state", "cycle", "active_dose", "alert_on", "alert_text", "alert_seq",
-                        "queued", "next_dose")
+                        "queued", "next_dose", "robot_held", "slots", "mapping")
         )
         if not important and wall - self._last_broadcast_wall < 1.0:
             return
@@ -278,6 +293,13 @@ class Runtime:
         dose_id = payload.get("dose_id")
         kind = topic.rsplit("/", 1)[-1]
 
+        if topic == NAVIGATOR_EVENT:
+            if payload.get("job") == "map":
+                self._on_mapped(payload, now)
+            return
+        if topic == DISPENSER_COMMAND and payload.get("action") == CMD_REFILL:
+            return
+
         if topic != DISPENSER_COMMAND:
             if topic == ROBOT_STATE:
                 state_changed = payload.get("state") != self.snapshot["robot_state"]
@@ -292,6 +314,12 @@ class Runtime:
 
         if topic == DISPENSER_COMMAND:
             self._cycle(dose_id, now, payload.get("medication"), stage="loading")
+        elif topic == DISPENSER_STATUS:
+            if payload.get("loaded") and dose_id is not None and dose_id != self._pill_taken:
+                self._pill_taken = dose_id         # a repeated answer is still one pill
+                dose = db.get_dose(self.connection, dose_id)
+                if dose is not None:
+                    db.take_pill(self.connection, dose["slot"])
         elif topic in (DOSE_LOADED, DELIVERY_STARTED):
             dose = db.get_dose(self.connection, dose_id)
             medication = payload.get("medication", dose["medication"] if dose else "Medication")
@@ -337,6 +365,8 @@ class Runtime:
                 db.set_status(self.connection, dose_id, "taken")   # given by hand
             self.broadcaster.publish("doses", {"dose_id": dose_id})
         elif topic == RESEND:
+            if payload.get("new_pill") and dose_id == self._pill_taken:
+                self._pill_taken = None
             self.broadcaster.publish("doses", {"dose_id": dose_id})
 
     def _on_dose_done(self, payload, now):
@@ -476,6 +506,32 @@ class Runtime:
             return {"ok": True, "status": 200, "id": notification_id}
         if kind == "decision":
             return self._decision(command)
+        if kind == "pill_count":
+            slot, count = validate_pill_count(
+                command.get("slot"), command.get("count"), self.config.dispenser_slots)
+            db.set_pill_count(self.connection, slot, count, now)
+            self.out.send(DISPENSER_COMMAND, {"action": CMD_REFILL, "slot": slot, "count": count})
+            slots = db.slot_overview(self.connection, range(1, self.config.dispenser_slots + 1))
+            self._replace(slots=slots)
+            return {"ok": True, "status": 200, "slots": slots}
+        if kind == "robot_stop":
+            self.ctx.robot_held = True
+            mapping = self.snapshot["mapping"]
+            if mapping["state"] == "running":
+                mapping = {**mapping, "state": "stopped", "since": now}
+            self._replace(robot_held=True, mapping=mapping)
+            self.delivery.emergency_stop()
+            return {"ok": True, "status": 200}
+        if kind == "robot_release":
+            self.ctx.robot_held = False
+            self._replace(robot_held=False)
+            self.out.send(ROBOT_COMMAND, {"action": CMD_RELEASE})
+            return {"ok": True, "status": 200}
+        if kind == "map_start":
+            blocker = self.start_mapping(now)
+            if blocker:
+                return {"ok": False, "status": 409, "errors": {"mapping": blocker}}
+            return {"ok": True, "status": 202}
         if kind == "sim":
             device, action = command.get("device"), command.get("action")
             if action not in SIM_ACTIONS.get(device, ()):
@@ -506,6 +562,62 @@ class Runtime:
                         "errors": {"decision": "only a dose left for the caregiver can be marked given"}}
         self.out.send(CAREGIVER_DECISION, {"decision": decision}, dose_id)
         return {"ok": True, "status": 200, "dose_id": dose_id, "decision": decision}
+
+    # ------------------------------------------------------------- mapping
+
+    def start_mapping(self, now=None, force=False):
+        """Send the car to map the home. Returns why it cannot start, or None.
+        ``force`` skips the checks: at start-up the car has not been heard yet."""
+        now = self.clock.now() if now is None else now
+        blocker = None if force else self._mapping_blocker(now)
+        if blocker is None:
+            self.navigator.map_home()
+            self._replace(mapping={"state": "running", "since": now, "reason": None, "docked": None,
+                                   "blocker": None})
+        return blocker
+
+    def _mapping_blocker(self, now):
+        if self.navigator is None or not hasattr(self.navigator.plan, "map_home"):
+            return "Mapping needs the car's camera search. Start the backend with --webots."
+        if self.navigator.robot.is_real_car:
+            return "The real car cannot map a home yet: this works only with the car in Webots."
+        if self.navigator.busy == "map":
+            return "The car is already mapping."
+        if self.scheduler.current is not None or self.delivery.mode != "IDLE":
+            return "A dose is on its way. Try again when the car is back on its dock."
+        return {
+            "ready": None,
+            "offline": "The car is offline.",
+            "stopped": "The car is stopped. Release it first.",
+            "low_battery": "The car's battery is too low.",
+        }.get(self.scheduler._robot_status(now), "The car is busy. Try again when it is back on its dock.")
+
+    def _mapping_status(self, now):
+        mapping = self.snapshot["mapping"]
+        if mapping["state"] != "running" or self.navigator.busy == "map":
+            self._map_ended = now        # its result may still be on the bus for a moment
+        if mapping["state"] == "running" and self.navigator.busy != "map" \
+                and now - self._map_ended > 3:
+            mapping = {**mapping, "state": "stopped", "since": now}   # another job took over
+        blocker = None if mapping["state"] == "running" else self._mapping_blocker(now)
+        return {**mapping, "blocker": blocker}
+
+    def _on_mapped(self, payload, now):
+        done = payload.get("event") == NAV_MAPPED
+        if not done and payload.get("event") != NAV_FAILED:
+            return
+        docked = payload.get("docked")
+        self._replace(mapping={"state": "done" if done else "failed", "since": now,
+                               "reason": payload.get("reason"), "docked": docked, "blocker": None})
+        db.log_event(self.connection, now, None, "mapping", json.dumps(payload))
+        if not done:
+            self.escalation.notify(WARNING, "Mapping the home did not finish. Put the car back on its dock.",
+                                   reason=payload.get("reason"))
+        elif docked:
+            self.escalation.notify(INFO, "The home map is ready. Check the room names.")
+        else:
+            self.escalation.notify(WARNING, "The home map is ready, but the car could not get back onto "
+                                            "its dock. Put it back by hand.", reason="dock_failed")
 
     def _schedule_changed(self, action, schedule):
         self.out.send(

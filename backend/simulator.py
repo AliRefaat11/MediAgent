@@ -24,7 +24,7 @@ if __package__ in (None, ""):
 
 from backend.core import Clock, Endpoint, LocalBus, MqttBus  # noqa: E402
 from backend.protocol import (  # noqa: E402
-    CMD_ALERT, CMD_DELIVER, CMD_RETURN, CMD_STOP, DISPENSER, DISPENSER_COMMAND,
+    CMD_ALERT, CMD_DELIVER, CMD_RETURN, CMD_REFILL, CMD_RELEASE, CMD_STOP, DISPENSER, DISPENSER_COMMAND,
     DISPENSER_STATE, DISPENSER_STATUS, EV_ARRIVED, EV_CONFIRMED, EV_DOCKED,
     EV_EMERGENCY_STOP, EV_LOST_LINE, EV_OBSTACLE, EV_PATH_CLEAR, ROBOT,
     ROBOT_COMMAND, ROBOT_EVENT, ROBOT_STATE, SIM_CONTROL, SLOT_EMPTY, envelope,
@@ -115,6 +115,9 @@ class DispenserSim(_Device):
 
     def on_command(self, message):
         if not self.powered:
+            return
+        if message.get("action") == CMD_REFILL:
+            self.slots[str(message.get("slot"))] = int(message.get("count", 0))
             return
         self.queue.append({"dose_id": message.get("dose_id"), "slot": str(message.get("slot")),
                            "attempt": message.get("attempt", 1)})
@@ -226,6 +229,8 @@ class RobotSim(_Device):
             self.alert_text = message.get("text", "")
         elif action == CMD_STOP:
             self._emergency_stop(physical=False)
+        elif action == CMD_RELEASE:
+            self.release_estop()
 
     # ------------------------------------------------- simulated hardware
 

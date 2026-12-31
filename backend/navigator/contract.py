@@ -71,6 +71,8 @@ MOTION_COMMANDS: dict[str, dict[str, tuple[type, float | None, float | None]]] =
     "set_odom": {"x": (float, None, None), "y": (float, None, None),
                  "heading_deg": (float, -360.0, 360.0)},
     "camera_tilt": {"angle_deg": (float, -30.0, 45.0)},  # 0 = level, positive = up
+    "call_patient": {},                                  # real car only: beep
+    "report": {},                                        # real car only: "event" arrived | docked
     "scanner": {},                                       # optional "angle_deg" -90..90; none = sweep
 }
 OPTIONAL_FIELDS = {
@@ -94,9 +96,9 @@ MOTION_RESULTS = (RESULT_DONE, RESULT_OBSTACLE, RESULT_STOPPED, RESULT_REPLACED,
 
 EV_MOTION_DONE = "motion_done"   # id, cmd, result (+ fields above)
 EV_DOSE_IN_CUP = "dose_in_cup"   # grams: the cup's load cell saw the pill arrive
-# p.EV_CONFIRMED gains a third method (gap G4):
-CONFIRM_BUTTON, CONFIRM_LID, CONFIRM_WEIGHT = "button", "lid", "weight"
-CONFIRM_METHODS = (CONFIRM_BUTTON, CONFIRM_LID, CONFIRM_WEIGHT)
+# p.EV_CONFIRMED gains two methods (gap G4): "weight" (load cell) and "cup" (infrared, real car)
+CONFIRM_BUTTON, CONFIRM_LID, CONFIRM_WEIGHT, CONFIRM_CUP = "button", "lid", "weight", "cup"
+CONFIRM_METHODS = (CONFIRM_BUTTON, CONFIRM_LID, CONFIRM_WEIGHT, CONFIRM_CUP)
 # Obstacle events already exist (p.EV_OBSTACLE, p.EV_PATH_CLEAR). The car adds
 # distance_cm and clearer_side ("left" | "right") to obstacle.
 
@@ -110,6 +112,10 @@ HEARTBEAT_S = 1.0
 # "2026-12-20b" is the Webots car on this contract (reads "action", answers
 # robot/alert); the firmware sets its own when written.
 EXPECTED_CAR_CODE = "2026-12-20b"
+# The ESP32 car (firmware/car) names its code "car-<date>". It is told to beep and
+# that it has arrived or docked through robot/motion (call_patient, report).
+REAL_CAR_PREFIX = "car-"
+REPORT_EVENTS = ("arrived", "docked")
 
 # ------------------------------------------------------------ robot/alert
 
@@ -143,11 +149,11 @@ FAILURE_REASONS = (PATIENT_NOT_FOUND, MOTION_TIMEOUT, NAVIGATOR_ERROR, DOCK_FAIL
 # dispenser/status "error" values (gap G9). "jam" and "slot_empty" exist today.
 DISPENSER_JAM = "jam"
 DISPENSER_SLOT_EMPTY = p.SLOT_EMPTY
-DISPENSER_ROBOT_NOT_DOCKED = "robot_not_docked"   # placeholder, see PENDING
+DISPENSER_NO_ROBOT = "no_robot"            # no car at the dispenser's magnet switch
 DISPENSER_SENSOR_FAULT = "sensor_fault"
 DISPENSER_DOUBLE_DROP = "double_drop"
-DISPENSER_ERRORS = (DISPENSER_JAM, DISPENSER_SLOT_EMPTY, DISPENSER_ROBOT_NOT_DOCKED,
-                    DISPENSER_SENSOR_FAULT, DISPENSER_DOUBLE_DROP)
+DISPENSER_ERRORS = (DISPENSER_JAM, DISPENSER_SLOT_EMPTY, DISPENSER_NO_ROBOT, "busy", "refill_mode",
+                    *p.DISPENSER_NEEDS_PERSON)
 
 # --------------------------------------------------------- timing and safety
 
@@ -166,7 +172,6 @@ TIP_OVER_BACKOUT_M = 0.15
 # ------------------------------------------------------- not decided yet
 
 PENDING = {
-    "DISPENSER_ROBOT_NOT_DOCKED": "robot_not_docked or no_robot (team open question 7)",
     "SEARCH_TIMEOUT_S": "about 30 min proposed; replaces the 120 s delivery_timeout for searches",
     "MQTT_LOSS_STOP_S": "2 s proposed for the firmware MQTT-loss stop",
     "ROBOT_ALERT": "new topic proposed (G6); the Webots car still uses sim/control call_patient",
@@ -181,6 +186,8 @@ def check_motion(message: dict) -> list[str]:
         return [f"unknown cmd {cmd!r}"]
     if not isinstance(message.get("id"), str) or not message["id"]:
         problems.append("missing id")
+    if cmd == "report" and message.get("event") not in REPORT_EVENTS:
+        problems.append(f"event must be one of {', '.join(REPORT_EVENTS)}")
     fields = dict(MOTION_COMMANDS[cmd])
     optional = OPTIONAL_FIELDS.get(cmd, {})
     for name, (kind, low, high) in {**fields, **optional}.items():

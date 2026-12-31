@@ -4,7 +4,9 @@ import queue
 import re
 import sqlite3
 import sys
+import os
 import time
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -74,6 +76,7 @@ def create_app(
     broadcaster=None,
     reply_timeout=5.0,
     keepalive=15.0,
+    maps_dir=None,
 ):
     """Build the dashboard app for a single patient with profile & role isolation."""
     app = Flask(__name__)
@@ -192,6 +195,135 @@ def create_app(
         if session.get("role") == "caregiver":
             return redirect(url_for("caregiver_page"))
         return redirect(url_for("patient_page"))
+
+    # ------------------------------------- the car: stop, map, camera, pills
+
+    def caregiver_only():
+        """The camera and the map show the inside of the home: not for the patient's screen."""
+        if session.get("role") != "caregiver":
+            return error(403, {"role": "only the caregiver page can use this"})
+        return None
+
+    @app.post("/robot/stop")
+    def robot_stop():
+        return send_command({"type": "robot_stop"})
+
+    @app.post("/robot/release")
+    def robot_release():
+        return caregiver_only() or send_command({"type": "robot_release"})
+
+    @app.post("/mapping/start")
+    def mapping_start():
+        return caregiver_only() or send_command({"type": "map_start"})
+
+    @app.put("/slots/<int:slot>/count")
+    def set_pill_count(slot):
+        body = request.get_json(silent=True)
+        count = body.get("count") if isinstance(body, dict) else None
+        return caregiver_only() or send_command({"type": "pill_count", "slot": slot, "count": count})
+
+    home_map = []
+
+    def the_map():
+        if not home_map:                    # numpy and Pillow load only when the map is opened
+            from backend.navigator.home_map import HomeMap
+
+            default = ROOT / "backend" / "navigator" / "data" / "maps"
+            home_map.append(HomeMap(maps_dir or os.environ.get("MEDIAGENT_MAPS") or default))
+        return home_map[0]
+
+    @app.get("/map")
+    def map_info():
+        denied = caregiver_only()
+        if denied:
+            return denied
+        from backend.navigator.home_map import NoMap
+
+        try:
+            return jsonify({"exists": True, **the_map().info()})
+        except NoMap as exc:
+            return jsonify({"exists": False, "why": str(exc)})
+
+    @app.get("/map/picture")
+    def map_picture():
+        denied = caregiver_only()
+        if denied:
+            return denied
+        from backend.navigator.home_map import NoMap
+
+        try:
+            since = request.args.get("live", type=float)
+            data = the_map().picture() if since is None else the_map().live_picture(since)
+        except NoMap as exc:
+            return error(404, {"map": str(exc)})
+        return Response(data, mimetype="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.put("/map/rooms")
+    def map_rooms():
+        denied = caregiver_only()
+        if denied:
+            return denied
+        from backend.navigator.home_map import MapChanged, NoMap
+
+        body = request.get_json(silent=True)
+        rooms = body.get("rooms") if isinstance(body, dict) else None
+        try:
+            names = {int(room["id"]): room["name"] for room in rooms}
+            if not all(isinstance(name, str) for name in names.values()):
+                raise TypeError
+        except (KeyError, TypeError, ValueError):
+            return error(400, {"rooms": "send a list of rooms, each with an id and a name"})
+        try:
+            return jsonify({"ok": True, "exists": True, **the_map().rename(body.get("stamp"), names)})
+        except MapChanged:
+            return error(409, {"map": "The home was mapped again. Check the new map, then name its rooms."})
+        except NoMap as exc:
+            return error(404, {"map": str(exc)})
+
+    @app.post("/map/edits")
+    def map_edit():
+        denied = caregiver_only()
+        if denied:
+            return denied
+        from backend.navigator.home_map import MapChanged, NoMap
+        from backend.navigator.map_edits import BadEdit
+
+        body = request.get_json(silent=True)
+        body = body if isinstance(body, dict) else {}
+        action = body.get("action")
+        points = []
+        try:
+            if action in ("split", "join"):
+                points = [(float(left), float(top)) for left, top in body["points"]]
+                if len(points) != 2 or not all(0 <= v <= 100 for point in points for v in point):
+                    raise ValueError
+        except (KeyError, TypeError, ValueError):
+            return error(400, {"points": "send two points, each as [left, top] in per cent of the map"})
+        try:
+            info = the_map().edit(body.get("stamp"), action, points, on=body.get("on") is True)
+        except BadEdit as exc:
+            return error(400, {"map": str(exc)})
+        except MapChanged:
+            return error(409, {"map": "The home was mapped again. Check the new map first."})
+        except NoMap as exc:
+            return error(404, {"map": str(exc)})
+        return jsonify({"ok": True, "exists": True, **info})
+
+    @app.get("/camera/picture")
+    def camera_picture():
+        """One picture from the car's camera. The page asks for the next one as soon as it has this
+        one, so nothing is read from the camera when nobody watches."""
+        denied = caregiver_only()
+        if denied:
+            return denied
+        from backend.navigator.car import camera_address
+
+        try:
+            with urllib.request.urlopen(f"{camera_address()}/capture", timeout=4) as reply:
+                data = reply.read(2_000_000)
+        except (OSError, ValueError):
+            return error(502, {"camera": "The car's camera does not answer."})
+        return Response(data, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
     # ----------------------------------------------- single patient profile
 

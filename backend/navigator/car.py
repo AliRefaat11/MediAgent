@@ -13,14 +13,17 @@ import urllib.request
 
 from backend.navigator import contract as c
 
-CAMERA_URL = os.environ.get("MEDIAGENT_CAMERA_URL", "http://localhost:8080")
+
+def camera_address() -> str:
+    """The car's camera: set by ``--camera`` or MEDIAGENT_CAMERA_URL, else the Webots car's."""
+    return os.environ.get("MEDIAGENT_CAMERA_URL", "http://localhost:8080").rstrip("/")
 
 
 class Car:
     def __init__(self, session, camera_url: str | None = None):
         self.session = session
         self.io = session.io
-        self.camera_url = (camera_url or CAMERA_URL).rstrip("/")
+        self.camera_url = (camera_url or camera_address()).rstrip("/")
         self.truth = None        # simulator ground truth, for scoring only; the real car has none
 
     # sensors -------------------------------------------------------------

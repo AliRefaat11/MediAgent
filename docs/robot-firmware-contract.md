@@ -52,6 +52,8 @@ Every command has an `id`. When it ends, the car sends `motion_done` on
 | `reset_odom` | none | | Sets x, y, heading to 0 (car is on the dock). While `RETURNING` it also sends `docked` and goes to `CHARGING` |
 | `set_odom` | `x`, `y`, `heading_deg` | | The laptop corrected the position (dock markers) |
 | `camera_tilt` | `angle_deg` | −30 to 45 | 0 = level, up is positive. Reply after the servo has had time to move (about 0.6 s) |
+| `call_patient` | none | | ESP32 car only: beep to call the patient |
+| `report` | `event` | `arrived`, `docked` | ESP32 car only: the laptop tells the car where it is. It goes to `WAITING_CONFIRM` or `IDLE` and sends the same event back |
 | `scanner` | optional `angle_deg` | −90 to 90 | Hold the sonar at an angle; no angle = sweep again |
 
 A new `forward`, `turn` or `velocity` replaces a running one (the old one ends
@@ -65,7 +67,7 @@ with `replaced`).
 | `obstacle` | `distance_cm`, `clearer_side` (`left` / `right`) | The sonar sees something inside the stop distance |
 | `path_clear` | none | The obstacle is gone |
 | `dose_in_cup` | `grams` | The cup's load cell saw the pill arrive |
-| `confirmed` | `method`: `weight` (`button` and `lid` stay for the simulator) | The cup's load cell saw the pill lifted out. The car stays with the patient: the dose is confirmed by the patient's slide on the patient page, and `weight` only counts if the confirmation time runs out |
+| `confirmed` | `method`: `weight` or `cup` (`button` and `lid` stay for the simulator) | The cup's load cell saw the pill lifted out. The car stays with the patient: the dose is confirmed by the patient's slide on the patient page, and `weight` or `cup` only counts if the confirmation time runs out |
 | `arrived`, `docked`, `emergency_stop` | as today | Unchanged |
 
 `motion_done` results: `done`, `obstacle` (adds `ahead_m`, and `left_m` /
@@ -113,9 +115,10 @@ at 1 m and 8 dB lost per wall until the real band is calibrated.
 - The laptop also has `navigator/event` (`arrived`, `not_found`, `docked`,
   `failed`, `mapped`), used only between the navigator and the Delivery Agent.
   The car never sends or reads it.
-- `dispenser/status` `error` values: `jam`, `slot_empty`, `robot_not_docked`
-  *(name not decided: `robot_not_docked` or `no_robot`)*, `sensor_fault`,
-  `double_drop`.
+- `dispenser/status` `error` values: `jam`, `slot_empty`, `no_robot`,
+  `busy`, `refill_mode` (all may be asked again), and `double_drop`, `car_left`,
+  `interrupted`, `stray_pill`, `check_cup`, `sensor_fault`, `bad_slot` (never asked
+  again: a person must look first, and the caregiver gets this reason).
 
 ## 9. The Webots car
 
@@ -132,3 +135,19 @@ reads `action` on `robot/command`, answers `robot/alert`, and after
   real buzzer would. With `auto_take` switched on, when the backend says the
   car arrived (`agents/arrived`) the simulator has the patient take the cup if
   the car is really within reach.
+
+## 10. The ESP32 car
+
+`firmware/car` names its code `car-<date>` (now `car-2026-12-30b`). It differs from
+the Webots car in these points:
+
+- It does not listen to `robot/alert`; the laptop uses `call_patient` and `report` on
+  `robot/motion` instead.
+- The sonar is fixed and looks ahead: `scanner` answers `unsupported`.
+- The cup has an infrared sensor, not a load cell: `confirmed` has method `cup`.
+- The battery is not measured: it always sends 100 with `battery_measured: false`.
+- `robot/command` `stop` is an emergency stop. `{"action": "release"}` ends it.
+- `goto` (`x`, `y`, up to 2.6 m) uses the learned driver. The navigator does not use it yet.
+- The band sends ESP-NOW radio messages, not BLE adverts.
+
+The map-and-face search (`--search`) refuses this car for now.

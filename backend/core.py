@@ -241,3 +241,4 @@ class Context:
         self.db = db
         self.config = config
         self.navigator = navigator   # backend.navigator.Navigator, or None
+        self.robot_held = False      # the caregiver pressed Stop: no delivery until they release the car

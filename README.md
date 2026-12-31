@@ -21,8 +21,21 @@ Scenario 3: on the Robot page use the simulation buttons (open tray lid, emergen
 | `backend/main.py` (or `--sim`) | Agents and simulated devices in one process on the in-memory `LocalBus` |
 | `backend/main.py --mqtt --sim` | Agents on MQTT; the simulated dispenser and robot run in the same process but each has its own MQTT connection and Last Will |
 | `backend/main.py --mqtt` plus `python -m backend.simulator --mqtt` | Agents and devices in separate processes, exactly like the real ESP32s |
+| `backend/main.py --mqtt --navigator --dashboard` | The real ESP32 car and dispenser (`firmware/`). The car drives a short fixed route; the map-and-face search does not support it yet |
 
 `--mqtt` needs a broker (for example `mosquitto -p 1883`); use `--host` and `--mqtt-port` to point at it. `--confirm-method lid` makes the simulated patient open the tray lid instead of pressing the button.
+
+### Firmware
+| Folder | Board | What |
+| --- | --- | --- |
+| `firmware/car` | ESP32 | The delivery car: driving, obstacle stop, cup sensor, band signal |
+| `firmware/band` | ESP8266 NodeMCU | The patient's band, a radio signal the car measures |
+| `firmware/band_receiver_test` | ESP32 | Checks and calibrates the band signal |
+| `firmware/dispenser` | ESP32 | The two-tube dispenser |
+| `firmware/dispenser_test` | ESP32 | Bench test for the dispenser's parts |
+| `firmware/tests` | Linux | Runs these programs on a simulated board |
+
+Put the Wi-Fi name and password in `secrets.h` next to `config.h`; git ignores that file. Setup steps are in each folder's README.
 
 ## Pages
 Open http://localhost:5000 and pick a view from the top navigation. Each page can run on its own device:
@@ -70,6 +83,8 @@ Notification toasts, sound and desktop alerts appear only on the caregiver page.
 | POST | `/confirm` | Patient confirmation (stands in for the robot's button) |
 
 Invalid input returns `400` with `{"errors": {field: message}}`, and an unknown id returns `404`. Flask never writes the database. Writes go to the main loop through `control_queue` (a single DB writer), which then publishes `mediagent/schedule/changed` on the bus.
+
+For the car and the dispenser (all but stop only from the caregiver page): `POST /robot/stop`, `POST /robot/release`, `POST /mapping/start`, `GET /map`, `GET /map/picture`, `PUT /map/rooms` (`{"stamp", "rooms": [{"id": 1, "name": "Kitchen"}]}`), `POST /map/edits` (`{"stamp", "action": "split", "points": [[left, top], [left, top]]}` in per cent of the picture; also `join`, `undo`, `reset`, and `straight` with `"on"`), `GET /camera/picture`, `PUT /slots/<slot>/count` (`{"count": 20}`).
 
 `POST /sim/<device>/<action>` drives the simulated hardware (`robot`: `press_button`, `open_lid`, `estop`, `release_estop`, `lost_line`, `set_battery` with `{"value": 20}`, `heartbeat_off`, `heartbeat_on`, `power_off`, `power_on`; `dispenser`: `heartbeat_off`, `heartbeat_on`, `power_off`, `power_on`, `refill` with `{"slot": 1, "count": 20}`).
 

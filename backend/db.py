@@ -49,6 +49,11 @@ def init_db(path: str | Path) -> sqlite3.Connection:
             acked INTEGER NOT NULL DEFAULT 0,
             acked_ts REAL
         );
+        CREATE TABLE IF NOT EXISTS pill_counts (
+            slot INTEGER PRIMARY KEY,
+            count INTEGER NOT NULL,
+            updated_ts REAL NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS idx_events_dose ON events(dose_id, kind);
         CREATE INDEX IF NOT EXISTS idx_doses_due ON doses(due_ts);
         """
@@ -159,6 +164,43 @@ def delete_schedule(connection, schedule_id: int) -> bool:
     cursor = connection.execute("DELETE FROM schedules WHERE id = ?", (schedule_id,))
     connection.commit()
     return cursor.rowcount > 0
+
+
+# -------------------------------------------------------------- pill counts
+# The caregiver types how many pills are in each slot. The dispenser cannot
+# count, so every load that it reports takes one off.
+
+
+def set_pill_count(connection, slot: int, count: int, now: float) -> None:
+    connection.execute(
+        "INSERT INTO pill_counts (slot, count, updated_ts) VALUES (?, ?, ?) "
+        "ON CONFLICT(slot) DO UPDATE SET count = excluded.count, updated_ts = excluded.updated_ts",
+        (slot, count, now),
+    )
+    connection.commit()
+
+
+def take_pill(connection, slot: int) -> None:
+    connection.execute(
+        "UPDATE pill_counts SET count = MAX(count - 1, 0) WHERE slot = ?", (slot,))
+    connection.commit()
+
+
+def pill_count(connection, slot: int) -> int | None:
+    row = connection.execute("SELECT count FROM pill_counts WHERE slot = ?", (slot,)).fetchone()
+    return row["count"] if row else None
+
+
+def slot_overview(connection, slots) -> list[dict]:
+    """What is in each slot: the scheduled medicine and the pill count (None = never typed)."""
+    counts = {row["slot"]: row["count"] for row in connection.execute("SELECT * FROM pill_counts")}
+    names: dict[int, list[str]] = {}
+    for row in connection.execute(
+            "SELECT DISTINCT slot, medication FROM schedules WHERE enabled = 1 ORDER BY slot, medication"):
+        names.setdefault(row["slot"], []).append(row["medication"])
+    return [{"slot": slot, "medication": ", ".join(names.get(slot, [])) or None, "count": counts.get(slot),
+             "in_dispenser": slot in slots}
+            for slot in sorted({*slots, *names, *counts})]
 
 
 # -------------------------------------------------------------------- doses

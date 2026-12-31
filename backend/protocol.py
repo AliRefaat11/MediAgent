@@ -109,13 +109,19 @@ DISPENSER_STATES = ("IDLE", "LOADING", "ERROR", "OFFLINE")
 
 # robot/command actions
 CMD_DELIVER, CMD_RETURN, CMD_ALERT, CMD_STOP = "deliver", "return", "alert", "stop"
+CMD_RELEASE = "release"           # ends an emergency stop
+# dispenser/command actions
+CMD_LOAD, CMD_REFILL = "load", "refill"
 # robot/event events
 EV_ARRIVED = "arrived"
-EV_CONFIRMED = "confirmed"        # carries "method": "button" | "lid" | "weight"
+EV_CONFIRMED = "confirmed"        # carries "method": "button" | "lid" | "weight" | "cup"
 # How a dose was confirmed. "app" (the patient's slide), "button" and "lid"
 # confirm at once. "weight" (the cup was lifted) is only a backup: the dose
 # counts as taken by weight if the confirmation deadline passes without one.
-CONFIRM_APP, CONFIRM_WEIGHT = "app", "weight"
+# The real car has no load cell: its infrared cup sensor sends "cup", which
+# means the same as "weight".
+CONFIRM_APP, CONFIRM_WEIGHT, CONFIRM_CUP = "app", "weight", "cup"
+CUP_LIFTED = (CONFIRM_WEIGHT, CONFIRM_CUP)
 EV_OBSTACLE = "obstacle"
 EV_PATH_CLEAR = "path_clear"
 EV_LOST_LINE = "lost_line"
@@ -126,6 +132,11 @@ EV_EMERGENCY_STOP = "emergency_stop"
 LOAD_FAILED = "load_failed"
 SLOT_EMPTY = "slot_empty"
 DISPENSER_OFFLINE = "dispenser_offline"
+# dispenser/status errors that asking again cannot fix. A person has to look at
+# the dispenser or the cup first, so the caregiver gets the exact reason.
+DISPENSER_NEEDS_PERSON = (
+    "double_drop", "car_left", "interrupted", "stray_pill", "check_cup", "sensor_fault", "bad_slot",
+)
 ROBOT_UNAVAILABLE = "robot_unavailable"
 ROBOT_OFFLINE = "robot_offline"
 PATH_BLOCKED = "path_blocked"

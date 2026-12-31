@@ -158,6 +158,10 @@ class DeliveryPlan:
         if not self.check_code:
             return None
         code = (getattr(session.io, "state", None) or {}).get("code")
+        if str(code or "").startswith(c.REAL_CAR_PREFIX):
+            self.log(f"the real car ({code}) cannot run the map-and-face search yet: its sonar is fixed. "
+                     "Start without --search to drive the fixed route")
+            return {"event": c.NAV_FAILED, "reason": c.CAR_CODE_MISMATCH}
         if code is not None and code != c.EXPECTED_CAR_CODE:
             self.log(f"the car runs code {code}, the laptop expects {c.EXPECTED_CAR_CODE}: "
                      "in Webots click File > Reload World and press play")

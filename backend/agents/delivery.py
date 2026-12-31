@@ -121,6 +121,8 @@ class DeliveryAgent(Agent):
         if message.get("dose_id") != self.dose_id or self.mode not in self.ACTIVE:
             return
         if event == EV_ARRIVED:
+            if self.mode == "AT_PATIENT":
+                return  # the navigator already said so
             self.mode = "AT_PATIENT"
             self.send(ARRIVED, {"medication": self.medication}, self.dose_id)
         elif event == EV_OBSTACLE:
@@ -158,6 +160,16 @@ class DeliveryAgent(Agent):
         if message.get("dose_id") != self.dose_id or self.mode not in self.ACTIVE:
             return
         self._go_home()
+
+    def emergency_stop(self):
+        """The caregiver pressed Stop: stop the car where it is, whatever it is doing."""
+        if self.navigator is not None:
+            self.navigator.stop()
+        self.send(ROBOT_COMMAND, {"action": CMD_STOP, "reason": EMERGENCY_STOP}, self.dose_id)
+        if self.mode in self.ACTIVE:
+            self._fail(EMERGENCY_STOP)
+        else:
+            self._reset()  # on its way home, or idle: a person puts it back on the dock
 
     def on_failure(self, message):
         if message.get("dose_id") != self.dose_id or self.mode not in self.ACTIVE:

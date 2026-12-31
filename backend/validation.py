@@ -10,6 +10,9 @@ SCHEDULE_FIELDS = ("medication", "slot", "time_hhmm", "days", "enabled")
 MAX_MEDICATION_LENGTH = 100
 
 
+MAX_PILLS = 99
+
+
 class ValidationError(ValueError):
     def __init__(self, errors: dict):
         super().__init__("; ".join(f"{key}: {value}" for key, value in errors.items()))
@@ -89,3 +92,16 @@ def validate_schedule(data, partial: bool = False) -> dict:
     if errors:
         raise ValidationError(errors)
     return clean
+
+
+def validate_pill_count(slot, count, slots: int) -> tuple[int, int]:
+    errors = {}
+    if isinstance(slot, bool) or not isinstance(slot, int) or not 1 <= slot <= slots:
+        errors["slot"] = f"the dispenser has slots 1 to {slots}"
+    if isinstance(count, str) and count.strip().isdigit():
+        count = int(count.strip())
+    if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= MAX_PILLS:
+        errors["count"] = f"type a whole number from 0 to {MAX_PILLS}"
+    if errors:
+        raise ValidationError(errors)
+    return slot, count

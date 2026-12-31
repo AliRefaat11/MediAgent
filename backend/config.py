@@ -4,6 +4,7 @@ from dataclasses import dataclass
 @dataclass
 class Config:
     # Scheduling
+    dispenser_slots: int = 2           # tubes in the dispenser
     min_battery: float = 30            # % needed before a delivery may start
     load_timeout: float = 10           # s to wait for dispenser/status
     load_retries: int = 2

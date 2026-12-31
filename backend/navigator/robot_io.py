@@ -144,7 +144,21 @@ class RobotIO:
             raise Cancelled(cmd)
         return {"id": motion_id, "cmd": cmd, "result": c.RESULT_TIMEOUT}
 
+    @property
+    def is_real_car(self) -> bool:
+        with self._lock:
+            code = (self.state or {}).get("code")
+        return str(code or "").startswith(c.REAL_CAR_PREFIX)
+
+    def report(self, event: str) -> None:
+        """Tell the ESP32 car it has arrived or docked: it cannot know by itself."""
+        if self.is_real_car:
+            self.send_motion("report", event=event)
+
     def call_patient(self, seconds: float = 3) -> None:
+        if self.is_real_car:
+            self.send_motion("call_patient")
+            return
         self.out.send(c.ROBOT_ALERT, {"kind": c.ALERT_CALL_PATIENT, "seconds": seconds}, self.dose_id)
 
     def pose(self):

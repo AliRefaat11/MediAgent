@@ -9,6 +9,7 @@ from backend.protocol import (
     CAREGIVER_DECISION,
     DECISION_RESEND,
     DISPENSER_COMMAND,
+    DISPENSER_NEEDS_PERSON,
     DISPENSER_OFFLINE,
     DISPENSER_STATE,
     DISPENSER_STATUS,
@@ -79,6 +80,8 @@ class SchedulingAgent(Agent):
             self.start_waiting = self.ctx.clock.now()
         elif message.get("error") == SLOT_EMPTY:
             self._fail(SLOT_EMPTY)
+        elif message.get("error") in DISPENSER_NEEDS_PERSON:
+            self._fail(message["error"])
         else:
             self._retry_or_fail()
 
@@ -217,8 +220,12 @@ class SchedulingAgent(Agent):
             return "busy"
         if not self.dispenser.online(now):
             return DISPENSER_OFFLINE
-        slots = (self.dispenser.last or {}).get("slots") or {}
-        if slots.get(str(dose["slot"])) == 0:
+        slots = (self.dispenser.last or {}).get("slots")
+        if slots is None:      # the dispenser cannot count: go by the caregiver's typed count
+            left = db.pill_count(self.ctx.db, dose["slot"])
+        else:
+            left = slots.get(str(dose["slot"]))
+        if left == 0:
             return SLOT_EMPTY
         if robot != "ready":
             return ROBOT_UNAVAILABLE
@@ -227,6 +234,8 @@ class SchedulingAgent(Agent):
     def _robot_status(self, now):
         if not self.robot.online(now):
             return "offline"
+        if getattr(self.ctx, "robot_held", False):
+            return "stopped"
         if self.in_flight is not None or self.robot.state not in ("IDLE", "CHARGING"):
             return "busy" if self.robot.state != "EMERGENCY_STOP" else "stopped"
         navigator = getattr(self.ctx, "navigator", None)

@@ -1,4 +1,5 @@
 import argparse
+import os
 import sys
 import threading
 import time
@@ -71,6 +72,8 @@ def parse_args(argv=None):
         help="drive the Webots car: same as --mqtt --navigator --search, plus a simulated "
              "dispenser (the car itself is the one in Webots)",
     )
+    parser.add_argument("--camera", help="address of the car's camera, for example http://192.168.1.50 "
+                                         "(default MEDIAGENT_CAMERA_URL, else the Webots car's)")
     parser.add_argument("--maps", help="folder with the map from Stage 1 (default backend/navigator/data/maps)")
     parser.add_argument(
         "--patient-photos", action="append",
@@ -124,6 +127,9 @@ def search_navigator(args):
 
 def run(argv=None):
     args = parse_args(argv)
+    if args.camera:
+        address = args.camera if "://" in args.camera else f"http://{args.camera}"
+        os.environ["MEDIAGENT_CAMERA_URL"] = address
     config = demo_config() if args.dashboard else Config()
     clock = Clock(args.speed)
     if args.speed != 1:
@@ -176,12 +182,13 @@ def run(argv=None):
     )
     if args.map_home:
         print("Mapping the flat first (Stage 1); doses wait until the car is back on the dock")
-        runtime.navigator.map_home()
+        runtime.start_mapping(force=True)
 
     if args.dashboard:
         from dashboard.app import create_app
 
-        app = create_app(runtime.get_snapshot, runtime.control_queue, args.db, broadcaster)
+        app = create_app(runtime.get_snapshot, runtime.control_queue, args.db, broadcaster,
+                         maps_dir=args.maps)
         threading.Thread(
             target=app.run,
             kwargs={

@@ -148,4 +148,6 @@ class Navigator:
             outcome = {"event": c.NAV_FAILED, "reason": c.NAVIGATOR_ERROR}
         if cancel.is_set():
             return
+        if outcome.get("event") in c.REPORT_EVENTS:
+            self.robot.report(outcome["event"])
         self.out.send(c.NAVIGATOR_EVENT, {"job": name, **outcome}, dose_id)

@@ -6,7 +6,7 @@ from backend.protocol import (
     ARRIVED,
     CMD_ALERT,
     CONFIRM_APP,
-    CONFIRM_WEIGHT,
+    CUP_LIFTED,
     DOSE_DONE,
     EV_CONFIRMED,
     FAILURE,
@@ -26,7 +26,8 @@ class ReminderAgent(Agent):
             most ``reminder_max_repeats`` times.
     Rule 3: the patient confirms (the slide on the patient page, or the
             robot's button or tray-lid sensor) -> alert off, dose taken.
-    Rule 4: the cup was lifted (``confirmed`` with method ``weight``) is not a
+    Rule 4: the cup was lifted (``confirmed`` with method ``weight`` or
+            ``cup``) is not a
             confirmation: keep reminding. Escalation uses it as the backup
             when the confirmation deadline passes.
     """
@@ -59,7 +60,7 @@ class ReminderAgent(Agent):
             or message.get("dose_id") != self.dose_id
         ):
             return
-        if message.get("method") == CONFIRM_WEIGHT:
+        if message.get("method") in CUP_LIFTED:
             return  # the cup was lifted: wait for the patient to confirm (Rule 4)
         self._taken(message.get("method", "button"))
 

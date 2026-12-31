@@ -42,15 +42,21 @@ BAND_SKIP_SURE = 0.6         # ... but only once the band's own guess is at leas
 
 
 # ------------------------------------------------------------------ map
+def map_file(maps_dir):
+    """The map that deliveries use, or None. delivery_map.npy is one picked by hand (a copy of the
+    best mapping run); a mapping run that is newer than it wins, so mapping again takes effect."""
+    paths = [os.path.join(maps_dir, name) for name in ("delivery_map.npy", "explored_plan.npy")]
+    paths = [path for path in paths if os.path.exists(path)]
+    if paths:
+        return max(paths, key=os.path.getmtime)       # the first one when they are equally old
+    path = os.path.join(maps_dir, "explored_grid.npy")
+    return path if os.path.exists(path) else None
+
+
 def load_grid(maps_dir):
     g = mapper.Grid()
-    # delivery_map.npy = the map picked for deliveries (a copy of the best mapping run);
-    # otherwise the last mapping run
-    for name in ("delivery_map.npy", "explored_plan.npy", "explored_grid.npy"):
-        path = os.path.join(maps_dir, name)
-        if os.path.exists(path):
-            break
-    else:
+    path = map_file(maps_dir)
+    if path is None:
         raise FileNotFoundError(f"no map in {maps_dir}: run the mapping (Stage 1) first")
     st = np.load(path)
     g.seen[:] = st != -1

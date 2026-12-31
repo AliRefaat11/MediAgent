@@ -10,6 +10,7 @@ from backend.protocol import (
     CAREGIVER_DECISION,
     CONFIRM_WEIGHT,
     CRITICAL,
+    CUP_LIFTED,
     DECISION_GIVEN,
     DECISION_MANUAL,
     DELIVERY_STARTED,
@@ -107,7 +108,7 @@ class EscalationAgent(Agent):
     def on_robot_event(self, message):
         dose = self.doses.get(message.get("dose_id"))
         if dose is not None and message.get("event") == EV_CONFIRMED \
-                and message.get("method") == CONFIRM_WEIGHT:
+                and message.get("method") in CUP_LIFTED:
             dose["cup_lifted"] = True     # the backup if the patient never confirms
 
     def on_dose_done(self, message):
