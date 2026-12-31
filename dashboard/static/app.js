@@ -44,6 +44,10 @@ const REASON_LABEL = {
   interrupted: "The dispenser lost power while loading: check the cup",
   check_cup: "Check the cup, then press the dispenser's button",
   sensor_fault: "A dispenser sensor is not working",
+  camera_offline: "The car's camera stopped sending pictures",
+  car_stuck: "The car is stuck and could not free itself",
+  car_tilted: "The car is tipped and could not free itself",
+  car_sensor_fault: "The car's gyro or distance sensor is not working: see its small screen",
 };
 
 const DAY_SHORT = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };

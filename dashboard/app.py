@@ -318,6 +318,14 @@ def create_app(
             return denied
         from backend.navigator.car import camera_address
 
+        mapping = snapshot_getter().get("mapping") or {}
+        if mapping.get("state") == "running":
+            # the mapping run needs the slow camera for itself: show the picture it took last
+            data = the_map().newest_frame(mapping["since"])
+            if data is None:
+                return error(503, {"camera": "The car is mapping. Its first picture is not here yet."})
+            return Response(data, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
         try:
             with urllib.request.urlopen(f"{camera_address()}/capture", timeout=4) as reply:
                 data = reply.read(2_000_000)
