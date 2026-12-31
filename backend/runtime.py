@@ -578,9 +578,12 @@ class Runtime:
 
     def _mapping_blocker(self, now):
         if self.navigator is None or not hasattr(self.navigator.plan, "map_home"):
-            return "Mapping needs the car's camera search. Start the backend with --webots."
-        if self.navigator.robot.is_real_car:
-            return "The real car cannot map a home yet: this works only with the car in Webots."
+            return "Mapping is off. Start the backend with --real-car, or with --webots for the car in Webots."
+        if self.navigator.robot.is_real_car and not getattr(self.navigator.plan, "maps_real_car", False):
+            return "This is the real car. Start the backend with --real-car to map with it."
+        cannot = getattr(self.navigator.plan, "mapping_blocker", lambda: None)()
+        if cannot:
+            return cannot
         if self.navigator.busy == "map":
             return "The car is already mapping."
         if self.scheduler.current is not None or self.delivery.mode != "IDLE":

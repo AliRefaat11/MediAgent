@@ -13,6 +13,7 @@ import io
 import json
 import os
 import threading
+import time
 
 import numpy as np
 from PIL import Image
@@ -187,6 +188,17 @@ class HomeMap:
         cells[grey == 255] = FREE
         cells[grey == 0] = WALL
         return _png(cells, _box(grey != 128))
+
+    def newest_frame(self, since: float = 0) -> bytes | None:
+        """The last picture that the mapping run started at ``since`` took."""
+        try:
+            files = [(e.stat().st_mtime, e.path) for e in os.scandir(os.path.join(self.dir, "frames"))
+                     if e.name.endswith(".jpg")]
+            files = [f for f in files if f[0] >= since and time.time() - f[0] > 0.3]      # not one being written
+            with open(max(files)[1], "rb") as f:
+                return f.read()
+        except (OSError, ValueError):
+            return None
 
     # ------------------------------------------- the names and corrections
 

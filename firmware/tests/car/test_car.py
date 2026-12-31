@@ -1,5 +1,5 @@
 """Runs the real car.ino on a simulated board, with Mosquitto."""
-import json, math, os, subprocess, sys, time, uuid, pytest
+import json, math, os, subprocess, sys, threading, time, uuid, pytest
 W = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:]); PORT = 18930 + W
 os.environ["MEDIAGENT_MQTT_PORT"] = str(PORT)
 BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "car.bin")
@@ -182,3 +182,59 @@ def test_caregiver_stop_and_release(make, tmp_path):
     rt.control_queue.put({"type": "robot_release"})
     run(lambda: state() == "IDLE" and not rt.get_snapshot()["robot_held"])
     bus.close(); con.close()
+
+def test_maps_a_room(make, tmp_path):
+    """The whole mapping run with the real car's program: the car stands in a 3 x 3 m room, looks
+    around by turning itself, drives on, and does not reverse to a dock it never saw."""
+    import http.server, io
+    import numpy as np
+    from PIL import Image
+    from backend import db
+    from backend.config import Config
+    from backend.core import Clock, MqttBus
+    from backend.navigator import Navigator, RealCarPlan, real_car
+    from backend.runtime import Runtime
+    from tests.fake_world import make_perceive
+    c = make("box 1.5")
+
+    class Room:                                                 # what the camera would see
+        meta = {"furniture": []}
+        def ray(self, x, y, a, maxr=6.0):
+            dx, dy = math.cos(a), math.sin(a)
+            return min([(math.copysign(1.5, d) - p) / d for p, d in ((x, dx), (y, dy)) if abs(d) > 1e-6] + [maxr])
+
+    class Vision:
+        def __init__(self): self.see = make_perceive(Room())
+        def depth(self, img): return self.see(c.truth())[0]
+        def objects(self, img, conf=.3): return []
+
+    class Camera(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            b = io.BytesIO(); Image.fromarray(np.random.randint(0, 255, (240, 320, 3), np.uint8)).save(b, "JPEG")
+            data = b.getvalue()
+            if np.random.rand() < .1: data = data[:len(data) // 2]                # the real one sends broken ones too
+            self.send_response(200); self.end_headers(); self.wfile.write(data)
+        def log_message(self, *a): pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Camera)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    clock, con, bus = Clock(1), db.init_db(tmp_path / "t.db"), MqttBus("127.0.0.1", PORT)
+    plan = RealCarPlan(maps_dir=str(tmp_path / "maps"), make_vision=Vision, map_stops=2,
+                       make_car=lambda s: real_car.RealCar(s, f"http://127.0.0.1:{server.server_port}"))
+    rt = Runtime(con, Config(), clock, bus, devices=False, navigator=lambda ctx: Navigator(ctx, plan=plan))
+    mapping = lambda: rt.get_snapshot()["mapping"]
+    def run(until, limit):
+        end = time.time() + limit
+        while time.time() < end and not until(): rt.step(clock.now()); time.sleep(.01)
+        assert until(), mapping()
+    run(lambda: rt.get_snapshot()["robot_state"] == "IDLE" and rt.navigator.robot.is_real_car and mapping()["blocker"] is None, 10)
+    rt.control_queue.put({"type": "map_start"})
+    run(lambda: mapping()["state"] == "running", 5)
+    run(lambda: mapping()["state"] != "running", 200)
+    assert (mapping()["state"], mapping()["docked"]) == ("done", False), mapping()
+    grid = np.load(tmp_path / "maps" / "explored_grid.npy")
+    rows, cols = np.nonzero(grid == 1); mid = grid.shape[0] / 2
+    walls = np.maximum(abs((rows + .5 - mid) * .05), abs((cols + .5 - mid) * .05))
+    free = (grid == 0).sum() * .05 ** 2
+    print("free m2", free, "walls median", np.median(walls), "[world] CRASH" in c.out())
+    assert free > 5 and 1.35 < np.median(walls) < 1.65 and "CRASH" not in c.out()
+    server.shutdown(); bus.close(); con.close()

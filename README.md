@@ -21,7 +21,8 @@ Scenario 3: on the Robot page use the simulation buttons (open tray lid, emergen
 | `backend/main.py` (or `--sim`) | Agents and simulated devices in one process on the in-memory `LocalBus` |
 | `backend/main.py --mqtt --sim` | Agents on MQTT; the simulated dispenser and robot run in the same process but each has its own MQTT connection and Last Will |
 | `backend/main.py --mqtt` plus `python -m backend.simulator --mqtt` | Agents and devices in separate processes, exactly like the real ESP32s |
-| `backend/main.py --mqtt --navigator --dashboard` | The real ESP32 car and dispenser (`firmware/`). The car drives a short fixed route; the map-and-face search does not support it yet |
+| `backend/main.py --mqtt --navigator --dashboard` | The real ESP32 car and dispenser (`firmware/`). The car drives a short fixed route; the face search does not support it yet |
+| `backend/main.py --real-car --camera http://<camera ip> --dashboard` | The same, and the car can map the home with *Start Mapping*. Needs the vision packages (`torch`, `transformers`, `ultralytics`); measure the car first and fill in `MEASURED` in `backend/navigator/real_car.py` |
 
 `--mqtt` needs a broker (for example `mosquitto -p 1883`); use `--host` and `--mqtt-port` to point at it. `--confirm-method lid` makes the simulated patient open the tray lid instead of pressing the button.
 

@@ -50,10 +50,11 @@ def shift_pose(pose, corr, pivot):
 
 class Explorer:
     def __init__(self, car, perceive, depth_kind="relative", log=print, out_dir=None, detect=None,
-                 dock_world=None):
+                 dock_world=None, blind_dock=True):
         self.car, self.perceive, self.depth_kind, self.log = car, perceive, depth_kind, log
         self.detect = detect      # objects only (for the tilted picture); None = no tilted pictures
         self.dock_world = dock_world   # simulation only: dock pose {"x", "y", "heading_deg"} for scoring
+        self.blind_dock = blind_dock   # may reverse into the dock without having seen its markers
         self.level_cols = None    # column ranges of the last level picture
         self.grid = mapper.Grid()
         self.buffering = False      # during a 360 scan, hold readings until the position is checked
@@ -295,7 +296,7 @@ class Explorer:
             near, side = (left, 1.0) if left < right else (right, -1.0)
             if near < 0.5:
                 x, y, th = self.car.pose()
-                sx, sy = x + 0.095 * math.cos(th), y + 0.095 * math.sin(th)
+                sx, sy = x + mapper.SONAR["forward_m"] * math.cos(th), y + mapper.SONAR["forward_m"] * math.sin(th)
                 a = th + side * 0.79
                 self.grid.mark_spot(sx + near * math.cos(a), sy + near * math.sin(a))
             self.log(f"   brushed something on the {'left' if left < right else 'right'} (door frame?): "
@@ -515,6 +516,9 @@ class Explorer:
                     if math.hypot(dock.APPROACH_M - px, py) < 0.15:
                         placed = True
                         break
+            elif not self.blind_dock:
+                self.log("   dock markers never seen: staying in front of the dock")
+                return False
             else:
                 self.log("   dock markers never seen: going in on odometry alone")
                 placed = True

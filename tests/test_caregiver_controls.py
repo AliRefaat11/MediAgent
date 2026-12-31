@@ -241,6 +241,19 @@ class ControlsTests(unittest.TestCase):
             server.server_close()
             self.assertEqual(self.client.get("/camera/picture").status_code, 502)
 
+    def test_newest_mapping_picture(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = HomeMap(folder)
+            self.assertIsNone(home.newest_frame())
+            os.mkdir(os.path.join(folder, "frames"))
+            for age, name in ((60, "000"), (30, "001"), (0, "002")):     # 002 is still being written
+                path = os.path.join(folder, "frames", f"{name}.jpg")
+                with open(path, "wb") as f:
+                    f.write(name.encode())
+                os.utime(path, (time.time() - age,) * 2)
+            self.assertEqual(home.newest_frame(), b"001")
+            self.assertIsNone(home.newest_frame(since=time.time() - 10))   # all from an earlier run
+
 
 if __name__ == "__main__":
     unittest.main()

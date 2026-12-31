@@ -7,5 +7,6 @@ runs is ``SkeletonPlan`` (a fixed route, for tests and the FakeCar) or
 """
 from backend.navigator.navigator import Navigator, SkeletonPlan
 from backend.navigator.plan import DeliveryPlan
+from backend.navigator.real_car import RealCarPlan
 
-__all__ = ["DeliveryPlan", "Navigator", "SkeletonPlan"]
+__all__ = ["DeliveryPlan", "Navigator", "RealCarPlan", "SkeletonPlan"]

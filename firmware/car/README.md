@@ -57,7 +57,7 @@ The car listens to the patient's band (`band/band.ino`) and sends `mediagent/rob
 is empty when the band is not heard. Set `BAND_ID` and `BAND_AT_1M` in `config.h`, see `band/README.md`.
 
 ## Limits
-- Tested on a simulated board only, not yet on the real car.
+- On the real car only short drives and turns were checked. A whole mapping run was checked on the simulated board only.
 - There is no sensor behind: driving back is blind.
 - The sonar looks only forward. Table legs beside the car are not seen.
 - The battery is not measured. The car always reports 100 % with `battery_measured: false`.
