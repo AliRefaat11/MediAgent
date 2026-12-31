@@ -605,20 +605,21 @@ class DashboardApiTests(RuntimeTestCase):
         app = create_app(
             self.runtime.get_snapshot, self.runtime.control_queue, self.db_path, self.broadcaster, keepalive=0.2
         )
+        self.app = app
         self.client = app.test_client()
 
     def test_pages_render(self):
-        for path, marker in (
-            ("/", b'data-page="home"'),
-            ("/caregiver", b'id="schedule-form"'),
-            ("/patient", b'id="confirm-button"'),
-            ("/robot", b'id="state-sequence"'),
+        # each browser session belongs to one page: the first one opened, the patient's by default
+        for first, page, marker, other in (
+            ("/", "/patient", b'id="patient-confirm"', "/caregiver"),
+            ("/caregiver", "/caregiver", b'id="schedule-form"', "/patient"),
         ):
-            response = self.client.get(path)
-            self.assertEqual(response.status_code, 200, path)
-            self.assertIn(marker, response.data, path)
-            if path != "/":
-                self.assertIn(b'aria-current="page"', response.data, path)
+            client = self.app.test_client()
+            response = client.get(first, follow_redirects=True)
+            self.assertEqual((response.status_code, response.request.path), (200, page))
+            self.assertIn(marker, response.data)
+            for path in ("/", "/robot", other):
+                self.assertEqual(client.get(path, follow_redirects=True).request.path, page, path)
 
     def test_schedule_crud_api(self):
         response = self.client.post("/schedules", json={"medication": "Aspirin", "slot": 1, "time_hhmm": "23:30"})
