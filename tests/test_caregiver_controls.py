@@ -44,11 +44,12 @@ class MappingPlan(SkeletonPlan):
 class ControlsTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.dir)
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.plan = MappingPlan()
         self.addCleanup(self.plan.finish.set)
         self.clock = FakeClock()
         self.connection = db.init_db(self.dir / "t.db")
+        self.addCleanup(self.connection.close)      # Windows cannot delete an open file
         self.sent = []
         self.runtime = Runtime(self.connection, Config(), self.clock, LocalBus(), seed=1,
                                navigator=lambda ctx: Navigator(ctx, plan=self.plan))
