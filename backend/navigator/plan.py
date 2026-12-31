@@ -74,6 +74,8 @@ def photo_files(paths):
 
 
 class DeliveryPlan:
+    blind_dock = True         # see Explorer
+
     def __init__(self, *, make_car=Car, make_vision=_default_vision, maps_dir=None,
                  out_dir=None, patient_photos=None, db_path=DEFAULT_DB, use_band=True, log=print,
                  check_code=True, map_stops=40, map_minutes=60):
@@ -139,9 +141,11 @@ class DeliveryPlan:
         v = self._vision(need_patient=False)
         session.reset_odom()
         car.tilt(-mapper.CAMERA["pitch_deg"])           # map pictures look slightly down
+        self._before_mapping(car, v)
         out_dir = self.maps_dir or os.path.join(DATA, "maps")
         ex = Explorer(car, lambda img: (v.depth(img), v.objects(img)), log=self.log,
-                      out_dir=out_dir, detect=lambda img: v.objects(img, conf=0.3))
+                      out_dir=out_dir, detect=lambda img: v.objects(img, conf=0.3),
+                      blind_dock=self.blind_dock)
         t0 = time.time()
         summary = ex.run(self.map_stops, self.map_minutes)
         docked = ex.go_home()
@@ -153,6 +157,9 @@ class DeliveryPlan:
         return {"event": c.NAV_MAPPED, "docked": bool(docked), "maps_dir": out_dir,
                 "summary": summary if isinstance(summary, dict) else str(summary)}
 
+    def _before_mapping(self, car, vision):
+        """A last check before the car leaves the dock (see ``RealCarPlan``)."""
+
     # ------------------------------------------------------------ helpers
     def _wrong_code(self, session):
         if not self.check_code:
@@ -160,7 +167,7 @@ class DeliveryPlan:
         code = (getattr(session.io, "state", None) or {}).get("code")
         if str(code or "").startswith(c.REAL_CAR_PREFIX):
             self.log(f"the real car ({code}) cannot run the map-and-face search yet: its sonar is fixed. "
-                     "Start without --search to drive the fixed route")
+                     "Start with --real-car instead: it maps the home and delivers along the fixed route")
             return {"event": c.NAV_FAILED, "reason": c.CAR_CODE_MISMATCH}
         if code is not None and code != c.EXPECTED_CAR_CODE:
             self.log(f"the car runs code {code}, the laptop expects {c.EXPECTED_CAR_CODE}: "

@@ -79,4 +79,4 @@ def test_search_refuses_the_real_car():
 
     said = []
     assert DeliveryPlan(log=said.append)._wrong_code(Session)["reason"] == c.CAR_CODE_MISMATCH
-    assert "--search" in said[0]
+    assert "--real-car" in said[0]

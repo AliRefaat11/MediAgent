@@ -143,8 +143,13 @@ NAVIGATOR_ERROR = "navigator_error"     # a bug or crash in the laptop navigatio
 DOCK_FAILED = "dock_failed"             # could not line up with the dock and reverse in
 CAR_CODE_MISMATCH = "car_code_mismatch"  # the car runs other code than the laptop expects
 NO_PATIENT_PHOTO = "no_patient_photo"   # no usable face photo of the patient to search with
+CAMERA_OFFLINE = "camera_offline"       # the car's camera sends no usable picture
+CAR_STUCK = "car_stuck"                 # its wheels cannot turn and it could not back out
+CAR_TILTED = "car_tilted"               # it tipped and could not back out
+CAR_SENSOR_FAULT = "car_sensor_fault"   # gyro or distance sensor (see the car's LCD)
+CAR_STOPPED = "emergency_stop"
 FAILURE_REASONS = (PATIENT_NOT_FOUND, MOTION_TIMEOUT, NAVIGATOR_ERROR, DOCK_FAILED, CAR_CODE_MISMATCH,
-                   NO_PATIENT_PHOTO)
+                   NO_PATIENT_PHOTO, CAMERA_OFFLINE, CAR_STUCK, CAR_TILTED, CAR_SENSOR_FAULT, CAR_STOPPED)
 
 # dispenser/status "error" values (gap G9). "jam" and "slot_empty" exist today.
 DISPENSER_JAM = "jam"

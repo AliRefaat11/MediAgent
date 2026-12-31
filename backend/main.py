@@ -72,6 +72,11 @@ def parse_args(argv=None):
         help="drive the Webots car: same as --mqtt --navigator --search, plus a simulated "
              "dispenser (the car itself is the one in Webots)",
     )
+    parser.add_argument(
+        "--real-car", action="store_true",
+        help="drive the real ESP32 car: same as --mqtt --navigator, plus mapping the home. "
+             "Deliveries follow the short fixed route. Needs --camera and the vision packages",
+    )
     parser.add_argument("--camera", help="address of the car's camera, for example http://192.168.1.50 "
                                          "(default MEDIAGENT_CAMERA_URL, else the Webots car's)")
     parser.add_argument("--maps", help="folder with the map from Stage 1 (default backend/navigator/data/maps)")
@@ -99,6 +104,10 @@ def parse_args(argv=None):
             "running on the real clock so doses go out at their scheduled times."
         )
         args.speed = 1.0
+    if args.real_car:
+        if args.webots or args.sim or args.search:
+            parser.error("--real-car cannot be combined with --webots, --sim or --search")
+        args.mqtt = args.navigator = True
     if args.webots:
         if args.sim:
             parser.error("--webots already simulates the dispenser; leave out --sim")
@@ -108,8 +117,10 @@ def parse_args(argv=None):
                      "or leave out --mqtt to use the in-process FakeCar")
     if args.search and not (args.navigator and args.mqtt and not args.sim):
         parser.error("--search needs --navigator --mqtt with a real or Webots car")
-    if (args.map_home or args.maps or args.patient_photos) and not args.search:
-        parser.error("--map-home, --maps and --patient-photos need --search or --webots")
+    if (args.map_home or args.maps) and not (args.search or args.real_car):
+        parser.error("--map-home and --maps need --webots, --search or --real-car")
+    if args.patient_photos and not args.search:
+        parser.error("--patient-photos needs --search or --webots")
     for name in ("confirm_prob", "obstacle_prob", "load_fail_prob"):
         if not 0 <= getattr(args, name) <= 1:
             parser.error(f"--{name.replace('_', '-')} must be between 0 and 1")
@@ -121,6 +132,18 @@ def search_navigator(args):
 
         return Navigator(ctx, plan=DeliveryPlan(maps_dir=args.maps, patient_photos=args.patient_photos,
                                                 db_path=str(args.db)))
+
+    return make
+
+
+def real_car_navigator(args):
+    def make(ctx):
+        from backend.navigator import Navigator, RealCarPlan
+
+        plan = RealCarPlan(maps_dir=args.maps, db_path=str(args.db))
+        if plan.mapping_blocker():
+            print(f"Note: {plan.mapping_blocker()} Everything else works.")
+        return Navigator(ctx, plan=plan)
 
     return make
 
@@ -177,7 +200,8 @@ def run(argv=None):
         broadcaster=broadcaster,
         devices=devices,
         verbose=True,
-        navigator=search_navigator(args) if args.search else args.navigator,
+        navigator=search_navigator(args) if args.search
+        else real_car_navigator(args) if args.real_car else args.navigator,
         **sim_kwargs,
     )
     if args.map_home:

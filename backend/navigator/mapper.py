@@ -27,6 +27,7 @@ from PIL import Image
 # The camera sits low on an SG90 tilt servo: level (pitch_deg 0) for map pictures, tilted up
 # (explore.TILT_UP_DEG) for furniture and faces. pitch_deg > 0 would point it below level.
 CAMERA = {"width": 320, "height": 240, "hfov_rad": 1.05, "height_m": 0.156, "forward_m": 0.108, "pitch_deg": 0.0}
+SONAR = {"forward_m": 0.095}      # the distance sensor, in front of the car centre
 
 L_FREE, L_OCC, L_MIN, L_MAX = -0.25, 0.5, -3.0, 3.5     # log-odds steps and limits
 # a wall needs two agreeing pictures (2 x 0.5 > 0.6), so one bad depth guess cannot draw it
@@ -246,8 +247,9 @@ class Grid:
                         self.seen[r, c] = True
                         self.hard[r, c] = True
 
-    def add_sonar(self, pose, angle_rad, metres, forward_m=0.095):
+    def add_sonar(self, pose, angle_rad, metres, forward_m=None):
         x, y, th = pose
+        forward_m = SONAR["forward_m"] if forward_m is None else forward_m
         sx, sy = x + forward_m * math.cos(th), y + forward_m * math.sin(th)
         # No echo (4 m) does NOT mean 4 m of open floor: a sonar beam that meets a wall at a
         # slant bounces away and never comes back. Only trust a real echo, and only nearby.
@@ -281,7 +283,7 @@ class Grid:
     def mark_blocked(self, pose, ahead_m):
         """The car's own safety stop: something is ahead_m in front of the sonar."""
         x, y, th = pose
-        d = 0.095 + max(ahead_m, 0.05)
+        d = SONAR["forward_m"] + max(ahead_m, 0.05)
         # block a patch the car's width and 25 cm deep, for good: the camera may see open floor
         # there (under a bed), but the car has proved it cannot pass
         for fwd in np.arange(0.0, 0.251, self.res):
